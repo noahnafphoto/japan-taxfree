@@ -3,7 +3,7 @@ import { makeZip } from './zip.js';
 import { readReceipt, prepareReader, releaseReader, MIN_PRETAX } from './ocr.js';
 
 /* ---------- Constants ---------- */
-const APP_VERSION = '5';
+const APP_VERSION = '6';
 const STATUSES = ['Not registered', 'Registered', 'Refund pending', 'Refunded'];
 const VJW_URL = 'https://www.vjw.digital.go.jp/';
 const TRIP = { start: '2026-12-23', end: '2026-12-28' };
@@ -28,6 +28,7 @@ const ICON = {
   image: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>'),
   download: svg('<path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 19h14"/>'),
   scan: svg('<path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2"/><path d="M8 9h8M8 12h8M8 15h5"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
   qr: svg('<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h-3zM20 14v.01M20 20v.01M17 20h.01M20 17v.01"/>'),
   check: svg('<path d="M20 6 9 17l-5-5"/>'),
   alert: svg('<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>'),
@@ -41,7 +42,6 @@ const state = {
   settings: { ...DEFAULT_SETTINGS },
   checklist: {},
   filter: 'all',
-  scanMode: 'receipt', // last-used Scan mode: 'receipt' | 'qr'
   draft: null, // { id, isNew, photoIds: [] } for the open form
 };
 
@@ -223,9 +223,10 @@ async function route() {
 
   if (tab === 'new') await renderForm(null, params);
   else if (tab === 'edit') await renderForm(seg[1], params);
-  else if (tab === 'scan') renderScan(params);
+  else if (tab === 'scan') { location.replace('#/new'); return; } // old link: scanning now lives in Add
   else if (tab === 'airport') renderAirport();
-  else if (tab === 'more') renderMore();
+  else if (tab === 'more') renderMore('export');
+  else if (tab === 'settings') renderMore('settings');
   else renderList();
   window.scrollTo(0, 0);
 }
@@ -266,11 +267,8 @@ function renderList() {
       </a>`).join('') : `
       <div class="empty">
         <p>No purchases${state.filter === 'all' ? ' yet' : ' with this status'}.</p>
-        <div class="btns">
-          <a class="btn primary" href="#/scan?mode=receipt">${ICON.scan} Scan a receipt</a>
-          <a class="btn" href="#/scan?mode=qr">Scan a refund QR code</a>
-          <a class="btn" href="#/new">Add by hand</a>
-        </div>
+        ${state.filter === 'all' ? `<p class="small">Tap <b>＋</b> after each tax-free purchase: scan the receipt and the store's refund QR code, check, save.</p>
+        <div class="btns"><a class="btn primary" href="#/new">${ICON.plus} Add a purchase</a></div>` : ''}
       </div>`}
   `;
   view.querySelectorAll('[data-f]').forEach((b) => b.addEventListener('click', () => { state.filter = b.dataset.f; renderList(); }));
@@ -283,19 +281,16 @@ async function renderForm(id, params) {
   if (id && !p) { location.hash = '#/list'; return; }
 
   if (isNew) {
-    const scan = params.get('scan') ? state.scans.find((s) => s.id === params.get('scan')) : null;
     p = {
-      id: params.get('draft') || uid(), date: scan?.date || defaultDate(), store: scan?.store || '', city: 'Tokyo', item: '',
+      id: uid(), date: defaultDate(), store: '', city: 'Tokyo', item: '',
       priceYen: '', taxYen: '', taxRate: '10', consumable: false,
-      provider: scan?.provider || '', providerUrl: scan?.url || '', scanId: scan?.id || '',
+      provider: '', providerUrl: '',
       status: 'Not registered', cardLast4: '', notes: '', photoCount: 0, createdAt: Date.now(),
     };
   } else {
     p = { ...p };
   }
   state.draft = { id: p.id, isNew, photoIds: [], saved: false };
-  // A receipt photo taken on the Scan screen already belongs to this new purchase.
-  if (isNew && params.get('draft')) state.draft.photoIds = (await db.photosFor(p.id)).map((ph) => ph.id);
   setTitle(isNew ? 'New purchase' : 'Edit purchase');
 
   const seg = (name, options, current) => `
@@ -308,16 +303,30 @@ async function renderForm(id, params) {
   view.innerHTML = `
     <form id="pform" autocomplete="off" novalidate>
       <div class="card">
-        <h2>Receipt</h2>
+        <h2 class="step"><span>1</span> Receipt</h2>
         <div class="photos" id="photos"></div>
-        <div class="btns two">
-          <label class="btn primary">${ICON.scan} Scan receipt<input id="cam" type="file" accept="image/*" capture="environment" hidden></label>
-          <label class="btn">${ICON.image} Library<input id="lib" type="file" accept="image/*" multiple hidden></label>
+        <div class="btns">
+          <label class="btn primary">${ICON.camera} Scan receipt<input id="cam" type="file" accept="image/*" capture="environment" hidden></label>
+          <label class="btn small-btn">${ICON.image} Choose from library<input id="lib" type="file" accept="image/*" multiple hidden></label>
         </div>
         <div id="ocrBox" aria-live="polite"></div>
+        <div id="qual" aria-live="polite"></div>
       </div>
 
       <div class="card">
+        <h2 class="step"><span>2</span> Refund QR code</h2>
+        <p class="small muted" style="margin-top:0">Scan the QR code the store gives you for registering the refund.</p>
+        <button type="button" class="btn primary" id="qrScan">${ICON.qr} Scan QR code</button>
+        <div id="qrDone"></div>
+        <label class="field" style="margin-top:14px"><span>Refund provider</span>
+          <input name="provider" list="provlist" value="${esc(p.provider)}" placeholder="Filled in from the QR code">
+          <datalist id="provlist">${providers().map((v) => `<option value="${esc(v)}">`).join('')}</datalist>
+        </label>
+        <label class="field" style="margin-bottom:0"><span>Registration link</span><input name="providerUrl" type="url" inputmode="url" value="${esc(p.providerUrl)}" placeholder="https://…"></label>
+      </div>
+
+      <div class="card">
+        <h2 class="step"><span>3</span> Check details</h2>
         <label class="field"><span>Store</span><input name="store" value="${esc(p.store)}" placeholder="e.g. Bic Camera Yurakucho" required></label>
         <div class="grid2">
           <label class="field"><span>Date</span><input type="date" name="date" value="${esc(p.date)}"></label>
@@ -330,22 +339,12 @@ async function renderForm(id, params) {
         </label>
         <label class="field"><span>Tax amount in yen</span><input name="taxYen" inputmode="numeric" pattern="[0-9]*" value="${esc(p.taxYen)}" placeholder="0"></label>
         <p class="small muted" id="pretax"></p>
-        <div id="qual" aria-live="polite"></div>
         <label class="field"><span>Consumable (food, drink, cosmetics)?</span>
           ${seg('consumable', [['no', 'No'], ['yes', 'Yes, keep it unopened']], p.consumable ? 'yes' : 'no')}
         </label>
-      </div>
-
-      <div class="card">
-        <label class="field"><span>Refund provider</span>
-          <input name="provider" list="provlist" value="${esc(p.provider)}" placeholder="Shown on the store's QR / receipt">
-          <datalist id="provlist">${providers().map((v) => `<option value="${esc(v)}">`).join('')}</datalist>
-        </label>
-        <label class="field"><span>Provider registration link</span><input name="providerUrl" type="url" inputmode="url" value="${esc(p.providerUrl)}" placeholder="https://…"></label>
-        ${p.providerUrl && isHttpUrl(p.providerUrl) ? `<button type="button" class="btn" id="openProv" style="margin-bottom:14px">${ICON.external} Open registration link</button>` : ''}
         <label class="field"><span>Status</span>${seg('status', STATUSES.map((s) => [s, s]), p.status)}</label>
         <label class="field"><span>Refund card: last 4 digits only</span><input name="cardLast4" inputmode="numeric" pattern="[0-9]*" value="${esc(p.cardLast4)}" placeholder="1234"></label>
-        <label class="field"><span>Notes</span><textarea name="notes" placeholder="Receipt no., which bag it's in, etc.">${esc(p.notes)}</textarea></label>
+        <label class="field" style="margin-bottom:0"><span>Notes</span><textarea name="notes" placeholder="Receipt no., which bag it's in, etc.">${esc(p.notes)}</textarea></label>
       </div>
 
       <div class="btns">
@@ -365,7 +364,7 @@ async function renderForm(id, params) {
     photosEl.querySelectorAll('img').forEach((i) => URL.revokeObjectURL(i.src));
     photosEl.innerHTML = photos.length ? photos.map((ph) => `
       <figure><img src="${URL.createObjectURL(ph.blob)}" alt="Receipt photo"><button type="button" data-del="${esc(ph.id)}" aria-label="Remove photo">×</button></figure>`).join('')
-      : '<p class="muted small" style="grid-column:1/-1;margin:0">Scan the receipt and the total and tax fill in automatically.</p>';
+      : '<p class="muted small" style="grid-column:1/-1;margin:0">Scan the receipt: the total, tax and date fill in for you.</p>';
     if (ocrState === 'idle') ocrIdle(photos.length > 0);
     photosEl.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
       if (!confirm('Remove this photo?')) return;
@@ -394,9 +393,8 @@ async function renderForm(id, params) {
     }
     await syncPhotoCount();
     drawPhotos();
-    // Read the receipt automatically when the amount hasn't been typed yet.
-    if (lastBlob && !numVal('priceYen')) runOcr(lastBlob);
-    else toast(files.length > 1 ? `${files.length} photos added` : 'Photo added');
+    // Every new receipt photo is read, and its numbers replace what's in the form.
+    if (lastBlob) runOcr(lastBlob);
   }
 
   /* Receipt reading (on device) */
@@ -457,23 +455,18 @@ async function renderForm(id, params) {
       $('#ocrRetry').addEventListener('click', () => runOcr());
       return;
     }
-    const autoFill = !numVal('priceYen');
+    applyOcr(r);
     ocrBox.innerHTML = `
       <div class="ocr-result">
         <div style="flex:1;min-width:0">
-          <div class="row between"><strong>From the receipt</strong><span class="small muted">${r.confidence === 'high' ? 'Total and tax agree' : 'Check against the photo'}</span></div>
-          <div class="small" style="margin-top:4px">Total <b>${yen(r.total)}</b> · ${r.tax ? `Tax <b>${yen(r.tax)}</b>` : 'Tax not printed clearly (estimated)'}${r.date ? ` · ${esc(r.date)}` : ''}</div>
-          <div class="small" id="ocrVerdict" style="margin-top:6px;font-weight:600"></div>
-          <div class="btns two" style="margin-top:8px">
-            <button type="button" class="btn small-btn ${autoFill ? '' : 'primary'}" id="ocrUse">${autoFill ? 'Filled in ✓' : 'Use these'}</button>
-            <button type="button" class="btn small-btn" id="ocrRetry">Read again</button>
-          </div>
+          <div class="row between"><strong>Read from the receipt</strong><span class="small muted">${r.confidence === 'high' ? 'Total and tax agree' : 'Check against the photo'}</span></div>
+          <div class="small" style="margin-top:4px">Total <b>${yen(r.total)}</b> · ${r.tax ? `Tax <b>${yen(r.tax)}</b>` : 'Tax estimated at the rate below'}${r.date ? ` · ${esc(r.date)}` : ''}</div>
+          <div class="small muted" style="margin-top:4px">Filled in below. Fix anything that doesn't match the photo.</div>
+          <button type="button" class="btn small-btn" id="ocrRetry" style="margin-top:8px">Read again</button>
         </div>
       </div>`;
-    $('#ocrUse').addEventListener('click', () => { applyOcr(r); toast('Amounts filled in from the receipt'); });
     $('#ocrRetry').addEventListener('click', () => runOcr());
-    if (autoFill) { applyOcr(r); toast('Amounts read from the receipt. Check them.'); }
-    updateQual();
+    toast('Filled in from the receipt');
   }
   function applyOcr(r) {
     f('priceYen').value = r.total;
@@ -491,7 +484,31 @@ async function renderForm(id, params) {
   $('#cam').addEventListener('change', (e) => { addFiles([...e.target.files]); e.target.value = ''; });
   $('#lib').addEventListener('change', (e) => { addFiles([...e.target.files]); e.target.value = ''; });
   drawPhotos();
-  if (isNew && params.get('ocr')) runOcr();
+
+  /* Refund QR code */
+  function drawQr() {
+    const url = f('providerUrl').value.trim();
+    const ok = isHttpUrl(url);
+    $('#qrScan').className = 'btn ' + (ok ? '' : 'primary');
+    $('#qrScan').innerHTML = `${ICON.qr} ${ok ? 'Scan again' : 'Scan QR code'}`;
+    $('#qrDone').innerHTML = ok ? `
+      <div class="qual ok" style="margin:10px 0 0">${ICON.check}<div style="flex:1;min-width:0"><b>Saved to this purchase.</b> Register with ${esc(f('provider').value.trim() || 'the provider')} before you fly.
+        <button type="button" class="btn small-btn" id="openProv" style="margin-top:8px">${ICON.external} Open link to register</button></div></div>` : '';
+    $('#openProv')?.addEventListener('click', () => openExternal(f('providerUrl').value.trim()));
+  }
+  $('#qrScan').addEventListener('click', async () => {
+    const data = await openQrScanner();
+    if (!data || !document.body.contains(form)) return;
+    if (!isHttpUrl(data)) { toast("That QR code isn't a web link"); return; }
+    f('providerUrl').value = data;
+    const guess = guessProvider(data);
+    if (guess) f('provider').value = guess;
+    drawQr();
+    toast('Refund QR code saved');
+  });
+  f('providerUrl').addEventListener('input', drawQr);
+  f('provider').addEventListener('input', drawQr);
+  drawQr();
 
   // Tax auto-fill
   function numVal(n) { return Number(String(f(n).value).replace(/\D/g, '')) || 0; }
@@ -521,11 +538,6 @@ async function renderForm(id, params) {
   function updateQual() {
     const el = $('#qual');
     const q = qualification();
-    const v = $('#ocrVerdict');
-    if (v) {
-      v.className = 'small ' + (q && q.total >= MIN_PRETAX ? 'verdict-ok' : 'verdict-bad');
-      v.textContent = !q ? '' : q.total >= MIN_PRETAX ? '✓ Qualifies for a tax refund' : `Below the ${yen(MIN_PRETAX)} minimum before tax: ${yen(MIN_PRETAX - q.total)} short`;
-    }
     if (!q) { el.innerHTML = ''; return; }
     if (q.mine >= MIN_PRETAX) {
       el.innerHTML = `<div class="qual ok">${ICON.check}<div><b>Qualifies for a tax refund.</b> ${yen(q.mine)} before tax (minimum ${yen(MIN_PRETAX)}).</div></div>`;
@@ -552,7 +564,6 @@ async function renderForm(id, params) {
     e.target.value = raw.slice(-4);
   });
 
-  $('#openProv')?.addEventListener('click', () => openExternal(f('providerUrl').value));
 
   $('#del')?.addEventListener('click', async () => {
     if (!confirm('Delete this purchase and its photos?')) return;
@@ -595,6 +606,7 @@ async function renderForm(id, params) {
 
   // If a new purchase is abandoned, drop its photos.
   cleanup = async () => {
+    closeScanner?.();
     photosEl.querySelectorAll('img').forEach((i) => URL.revokeObjectURL(i.src));
     const d = state.draft;
     state.draft = null;
@@ -602,215 +614,100 @@ async function renderForm(id, params) {
   };
 }
 
-/* ---------- Scan ---------- */
-function scanSwitch(mode) {
-  return `
-    <div class="modeswitch" role="tablist" aria-label="What to scan">
-      <a role="tab" href="#/scan?mode=receipt" class="${mode === 'receipt' ? 'on' : ''}" aria-selected="${mode === 'receipt'}">${ICON.scan} Receipt</a>
-      <a role="tab" href="#/scan?mode=qr" class="${mode === 'qr' ? 'on' : ''}" aria-selected="${mode === 'qr'}">${ICON.qr} Refund QR</a>
-    </div>`;
+/* ---------- QR scanner (full-screen sheet over the purchase form) ---------- */
+const qrCanvas = document.createElement('canvas');
+const qrCtx = qrCanvas.getContext('2d', { willReadFrequently: true });
+function decodeQr(source, w, h) {
+  const scale = Math.min(1, 1000 / Math.max(w, h));
+  qrCanvas.width = Math.round(w * scale);
+  qrCanvas.height = Math.round(h * scale);
+  qrCtx.drawImage(source, 0, 0, qrCanvas.width, qrCanvas.height);
+  const img = qrCtx.getImageData(0, 0, qrCanvas.width, qrCanvas.height);
+  return window.jsQR ? window.jsQR(img.data, img.width, img.height, { inversionAttempts: 'attemptBoth' }) : null;
 }
 
-function renderScan(params) {
-  const mode = params?.get('mode') || state.scanMode;
-  state.scanMode = mode === 'qr' ? 'qr' : 'receipt';
-  if (state.scanMode === 'receipt') return renderReceiptScan();
-  renderQrScan();
-}
+let closeScanner = null;
+// Resolves with the QR code's text, or null if the user cancels.
+function openQrScanner() {
+  return new Promise((resolve) => {
+    const sheet = document.createElement('div');
+    sheet.className = 'sheet';
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-label', 'Scan refund QR code');
+    sheet.innerHTML = `
+      <div class="sheet-top"><strong>Scan the refund QR code</strong></div>
+      <div class="scanner"><video playsinline muted></video><div class="frame"></div><div class="hint">Point at the store's refund QR code</div></div>
+      <div class="btns" style="margin-top:14px">
+        <label class="btn">${ICON.image} Use a photo instead<input type="file" accept="image/*" hidden></label>
+        <button type="button" class="btn" data-cancel>Cancel</button>
+      </div>`;
+    document.body.appendChild(sheet);
+    const video = sheet.querySelector('video');
+    const frame = sheet.querySelector('.frame');
+    const hint = sheet.querySelector('.hint');
+    let stream = null;
+    let raf = 0;
+    let done = false;
 
-function renderReceiptScan() {
-  setTitle('Scan');
-  view.innerHTML = `
-    ${scanSwitch('receipt')}
-    <div class="card hero">
-      <div class="hero-ico">${ICON.scan}</div>
-      <h2>Scan a receipt</h2>
-      <p class="muted small">Take a photo of the receipt. The app reads the total and tax, and checks the ${yen(MIN_PRETAX)} tax-free minimum. It all happens on this phone.</p>
-      <div class="btns">
-        <label class="btn primary" id="rcamBtn">${ICON.camera} Take receipt photo<input id="rcam" type="file" accept="image/*" capture="environment" hidden></label>
-        <label class="btn">${ICON.image} Choose from library<input id="rlib" type="file" accept="image/*" hidden></label>
-      </div>
-    </div>
-    <div class="card small">
-      <h3>For a good read</h3>
-      <ul class="tips">
-        <li>Lay the receipt flat in good light, with no shadow or glare.</li>
-        <li>Fill the screen with it. On a long receipt, make sure the total line (合計) is in the photo.</li>
-        <li>Check the amounts against the receipt before saving.</li>
-      </ul>
-    </div>`;
-  const onFile = async (e) => {
-    const file = e.target.files[0];
-    e.target.value = '';
-    if (!file) return;
-    $('#rcamBtn').classList.add('loading');
-    const blob = await compressImage(file);
-    const purchaseId = uid();
-    await db.put('photos', { id: uid(), purchaseId, blob, type: 'image/jpeg', createdAt: Date.now() });
-    location.hash = `#/new?draft=${purchaseId}&ocr=1`;
-  };
-  $('#rcam').addEventListener('change', onFile);
-  $('#rlib').addEventListener('change', onFile);
-}
+    const finish = (data) => {
+      if (done) return;
+      done = true;
+      cancelAnimationFrame(raf);
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      sheet.remove();
+      closeScanner = null;
+      resolve(data);
+    };
+    closeScanner = () => finish(null);
 
-function renderQrScan() {
-  setTitle('Scan');
-  let stream = null;
-  let raf = 0;
-  let stopped = false;
-
-  view.innerHTML = `
-    ${scanSwitch('qr')}
-    <p class="small muted" style="margin:0 0 10px">Scan the refund QR code the store shows you, to save its registration link.</p>
-    <div id="scanArea">
-      <div class="scanner" id="scanner" hidden>
-        <video id="video" playsinline muted></video>
-        <div class="frame"></div>
-        <div class="hint">Point at the store's refund QR code</div>
-      </div>
-      <div class="btns" style="margin-top:12px">
-        <button class="btn primary" id="startCam">${ICON.camera} Start camera</button>
-        <label class="btn">${ICON.image} Scan from a photo<input id="qrPhoto" type="file" accept="image/*" hidden></label>
-      </div>
-    </div>
-    <div id="result"></div>
-    <div id="scanList" style="margin-top:16px"></div>`;
-
-  const video = $('#video');
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-
-  function stop() {
-    stopped = true;
-    cancelAnimationFrame(raf);
-    if (stream) stream.getTracks().forEach((t) => t.stop());
-    stream = null;
-  }
-  cleanup = stop;
-
-  function decode(source, w, h) {
-    const scale = Math.min(1, 1000 / Math.max(w, h));
-    canvas.width = Math.round(w * scale);
-    canvas.height = Math.round(h * scale);
-    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-    const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    return window.jsQR ? window.jsQR(img.data, img.width, img.height, { inversionAttempts: 'attemptBoth' }) : null;
-  }
-
-  let last = 0;
-  function tick(t) {
-    if (stopped) return;
-    raf = requestAnimationFrame(tick);
-    if (t - last < 180 || video.readyState < 2) return;
-    last = t;
-    const code = decode(video, video.videoWidth, video.videoHeight);
-    if (code && code.data) {
-      // Freeze the picture, turn the frame green and tap, then show the result.
-      stopped = true;
+    const found = (data) => {
+      // Freeze the picture, turn the frame green and tap, then close.
       cancelAnimationFrame(raf);
       video.pause();
-      $('#scanner .frame').classList.add('found');
-      $('#scanner .hint').textContent = '✓ QR code found';
+      frame.classList.add('found');
+      hint.textContent = '✓ QR code found';
       haptic();
-      setTimeout(() => {
-        stop();
-        if (!document.body.contains(video)) return; // user left the screen
-        $('#scanner').hidden = true;
-        $('#scanner .frame').classList.remove('found');
-        $('#scanner .hint').textContent = "Point at the store's refund QR code";
-        $('#startCam').innerHTML = `${ICON.camera} Scan another`;
-        showResult(code.data);
-      }, 700);
-    }
-  }
-
-  $('#startCam').addEventListener('click', async () => {
-    if (!navigator.mediaDevices?.getUserMedia) { toast('Camera not available. Use "Scan from a photo".'); return; }
-    try {
-      stopped = false;
-      $('#result').innerHTML = '';
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
-      video.srcObject = stream;
-      $('#scanner').hidden = false;
-      await video.play();
-      raf = requestAnimationFrame(tick);
-    } catch (err) {
-      toast('Camera blocked. Allow camera access, or use "Scan from a photo".');
-    }
-  });
-
-  $('#qrPhoto').addEventListener('change', async (e) => {
-    const file = e.target.files[0];
-    e.target.value = '';
-    if (!file) return;
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      const code = decode(img, img.naturalWidth, img.naturalHeight);
-      URL.revokeObjectURL(url);
-      if (code?.data) { haptic(); showResult(code.data); } else toast('No QR code found in that photo');
+      setTimeout(() => finish(data), 700);
     };
-    img.src = url;
-  });
 
-  function showResult(data) {
-    const url = isHttpUrl(data) ? data : '';
-    $('#result').innerHTML = `
-      <div class="card" style="margin-top:12px">
-        <h2>QR code found</h2>
-        <p class="url">${esc(data)}</p>
-        ${url ? '' : '<p class="small muted">This is not a web link. It is saved as text.</p>'}
-        <form id="sform">
-          <label class="field"><span>Refund provider</span><input name="provider" list="provlist2" value="${esc(guessProvider(data))}"><datalist id="provlist2">${providers().map((v) => `<option value="${esc(v)}">`).join('')}</datalist></label>
-          <label class="field"><span>Store</span><input name="store" placeholder="Store name"></label>
-          <div class="btns">
-            ${url ? '<button type="button" class="btn primary" data-act="open">${ICON.external} Save & open link to register</button>' : ''}
-            <button type="button" class="btn ${url ? '' : 'primary'}" data-act="add">Save & add purchase</button>
-            <button type="button" class="btn" data-act="save">Save only</button>
-          </div>
-        </form>
-      </div>`;
-    const sf = $('#sform');
-    sf.elements.store.focus();
-    sf.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', async () => {
-      const scan = {
-        id: uid(), url: data, provider: sf.elements.provider.value.trim(), store: sf.elements.store.value.trim(),
-        date: defaultDate(), scannedAt: Date.now(),
+    let last = 0;
+    const tick = (t) => {
+      if (done) return;
+      raf = requestAnimationFrame(tick);
+      if (t - last < 180 || video.readyState < 2) return;
+      last = t;
+      const code = decodeQr(video, video.videoWidth, video.videoHeight);
+      if (code?.data) found(code.data);
+    };
+
+    sheet.querySelector('[data-cancel]').addEventListener('click', () => finish(null));
+    sheet.querySelector('input[type=file]').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const code = decodeQr(img, img.naturalWidth, img.naturalHeight);
+        URL.revokeObjectURL(url);
+        if (code?.data) { haptic(); finish(code.data); } else toast('No QR code found in that photo');
       };
-      // Open synchronously, inside the tap, so iOS doesn't block the new tab.
-      if (b.dataset.act === 'open') openExternal(url);
-      await db.put('scans', scan);
-      state.scans.push(scan);
-      if (b.dataset.act === 'add') location.hash = `#/new?scan=${scan.id}`;
-      else { toast('QR saved'); $('#result').innerHTML = ''; drawScans(); }
-    }));
-  }
+      img.src = url;
+    });
 
-  function drawScans() {
-    const scans = [...state.scans].sort((a, b) => b.scannedAt - a.scannedAt);
-    $('#scanList').innerHTML = scans.length ? `<h2 style="font-size:18px">Saved QR codes</h2>` + scans.map((s) => {
-      const linked = state.purchases.filter((p) => p.scanId === s.id).length;
-      return `
-      <div class="card">
-        <div class="row between"><strong>${esc(s.provider || 'Unknown provider')}</strong><span class="small muted">${esc(s.store || '')}</span></div>
-        <p class="url muted">${esc(s.url)}</p>
-        <p class="small muted" style="margin:0 0 8px">${new Date(s.scannedAt).toLocaleString()} · ${linked} purchase${linked === 1 ? '' : 's'} linked</p>
-        <div class="btns two">
-          ${isHttpUrl(s.url) ? `<button class="btn" data-open="${esc(s.id)}">${ICON.external} Open</button>` : ''}
-          <a class="btn" href="#/new?scan=${esc(s.id)}">Add purchase</a>
-        </div>
-        <button class="btn small-btn danger" data-rm="${esc(s.id)}" style="margin-top:8px">Delete</button>
-      </div>`;
-    }).join('') : '';
-    $('#scanList').querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => openExternal(state.scans.find((s) => s.id === b.dataset.open)?.url)));
-    $('#scanList').querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', async () => {
-      if (!confirm('Delete this saved QR code? Purchases keep their link.')) return;
-      await db.del('scans', b.dataset.rm);
-      state.scans = state.scans.filter((s) => s.id !== b.dataset.rm);
-      drawScans();
-    }));
-  }
-  drawScans();
+    (async () => {
+      if (!navigator.mediaDevices?.getUserMedia) { hint.textContent = 'Camera not available. Use a photo instead.'; return; }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+        if (done) { stream.getTracks().forEach((t) => t.stop()); return; }
+        video.srcObject = stream;
+        await video.play();
+        raf = requestAnimationFrame(tick);
+      } catch {
+        hint.textContent = 'Camera blocked. Allow camera access, or use a photo instead.';
+      }
+    })();
+  });
 }
 
 /* ---------- Airport mode ---------- */
@@ -975,12 +872,13 @@ async function shareOrDownload(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
-function renderMore() {
-  setTitle('Export & settings');
+function renderMore(mode) {
+  const isExport = mode === 'export';
+  setTitle(isExport ? 'Export' : 'Settings');
   const s = state.settings;
   const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
 
-  view.innerHTML = `
+  view.innerHTML = isExport ? `
     <div class="card">
       <h2>Export</h2>
       <p class="small muted">ZIP holds every receipt photo, <code>purchases.csv</code> and a printable <code>summary.html</code>. Share it to Files, AirDrop or email on airport Wi-Fi.</p>
@@ -989,8 +887,7 @@ function renderMore() {
         <button class="btn" id="exCsv">CSV only</button>
         <button class="btn" id="exPdf">Print / Save as PDF</button>
       </div>
-    </div>
-
+    </div>` : `
     <div class="card">
       <h2>Settings</h2>
       <form id="setf">
@@ -1028,7 +925,12 @@ function renderMore() {
       <p>Since 1 November 2026 Japan uses a refund method: you pay the tax at the shop and get it back after customs confirms the goods leave Japan. You have to leave within 90 days of purchase, and buy at least ¥5,000 before tax per store per day.</p>
       <p>Visit Japan Web can do the customs check online at Haneda and Narita. Kiosks are the fallback. This app never sends your data to Visit Japan Web: there is no public API.</p>
     </div>`;
+  if (isExport) return bindExport();
 
+  bindSettings();
+}
+
+function bindExport() {
   $('#exZip').addEventListener('click', async (e) => {
     if (!state.purchases.length) { toast('No purchases to export'); return; }
     const btn = e.currentTarget;
@@ -1054,7 +956,9 @@ function renderMore() {
     area.innerHTML = summaryTable(rows);
     window.print();
   });
+}
 
+function bindSettings() {
   $('#setf').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fm = e.target.elements;
@@ -1106,7 +1010,7 @@ function renderMore() {
     toast(ok ? 'Storage protected' : 'Browser decides. Installing to the home screen helps.');
   });
   $('#wipe').addEventListener('click', async () => {
-    if (!confirm('Delete ALL purchases, photos and QR codes from this device? Export first if you need a copy.')) return;
+    if (!confirm('Delete ALL purchases and receipt photos from this device? Export first if you need a copy.')) return;
     if (!confirm('This cannot be undone. Delete everything?')) return;
     for (const p of state.purchases) await db.delPurchase(p.id);
     for (const sc of state.scans) await db.del('scans', sc.id);

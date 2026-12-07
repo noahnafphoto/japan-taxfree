@@ -15,6 +15,7 @@ Local test: `python3 -m http.server 8765` then http://localhost:8765.
 
 ## Files
 - `index.html`, `styles.css`, `app.js`: UI (list, add/edit, QR scan, airport mode, export/settings)
+- Adding a purchase is one screen: 1) scan receipt (fills price, tax, date and checks the ¥5,000 minimum), 2) scan the refund QR code, 3) check details and save.
 - `ocr.js`: on-device receipt reading (Tesseract.js + Japanese model in `vendor/ocr/`, ~6 MB, cached for offline on first launch) and the ¥5,000 pre-tax minimum check
 - `db.js`: IndexedDB wrapper · `zip.js`: dependency-free ZIP writer
 - `vendor/jsQR.js`: QR decoder (jsQR 1.4.0, Apache-2.0), bundled so scanning works offline
