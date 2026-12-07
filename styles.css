@@ -227,3 +227,17 @@ details summary { cursor: pointer; min-height: 44px; display: flex; align-items:
 .verdict-ok { color: var(--ok); }
 .verdict-bad { color: var(--warn-ink); }
 @media (prefers-color-scheme: dark) { .verdict-ok { color: #8fe0ad; } }
+
+/* Scan: Receipt / Refund QR switch */
+.modeswitch { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin-bottom: 12px; border-radius: 14px; background: var(--line); }
+.modeswitch a { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 46px; border-radius: 11px; color: var(--ink); text-decoration: none; font-weight: 600; font-size: 16px; }
+.modeswitch a .i { width: 20px; height: 20px; }
+.modeswitch a.on { background: var(--card); box-shadow: 0 1px 4px rgba(0,0,0,.15); color: var(--red); }
+.hero { text-align: center; padding: 22px 16px 16px; }
+.hero-ico { width: 64px; height: 64px; margin: 0 auto 10px; border-radius: 18px; display: grid; place-items: center; background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red); }
+.hero-ico .i { width: 34px; height: 34px; }
+.hero h2 { font-size: 20px; }
+.hero p { margin: 0 auto 16px; max-width: 34ch; }
+.tips { margin: 0; padding-left: 20px; }
+.tips li + li { margin-top: 6px; }
+.btn.loading { opacity: .6; pointer-events: none; }

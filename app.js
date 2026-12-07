@@ -3,7 +3,7 @@ import { makeZip } from './zip.js';
 import { readReceipt, prepareReader, releaseReader, MIN_PRETAX } from './ocr.js';
 
 /* ---------- Constants ---------- */
-const APP_VERSION = '4';
+const APP_VERSION = '5';
 const STATUSES = ['Not registered', 'Registered', 'Refund pending', 'Refunded'];
 const VJW_URL = 'https://www.vjw.digital.go.jp/';
 const TRIP = { start: '2026-12-23', end: '2026-12-28' };
@@ -28,6 +28,7 @@ const ICON = {
   image: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>'),
   download: svg('<path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 19h14"/>'),
   scan: svg('<path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2"/><path d="M8 9h8M8 12h8M8 15h5"/>'),
+  qr: svg('<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h-3zM20 14v.01M20 20v.01M17 20h.01M20 17v.01"/>'),
   check: svg('<path d="M20 6 9 17l-5-5"/>'),
   alert: svg('<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>'),
   external: svg('<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>'),
@@ -40,6 +41,7 @@ const state = {
   settings: { ...DEFAULT_SETTINGS },
   checklist: {},
   filter: 'all',
+  scanMode: 'receipt', // last-used Scan mode: 'receipt' | 'qr'
   draft: null, // { id, isNew, photoIds: [] } for the open form
 };
 
@@ -221,7 +223,7 @@ async function route() {
 
   if (tab === 'new') await renderForm(null, params);
   else if (tab === 'edit') await renderForm(seg[1], params);
-  else if (tab === 'scan') renderScan();
+  else if (tab === 'scan') renderScan(params);
   else if (tab === 'airport') renderAirport();
   else if (tab === 'more') renderMore();
   else renderList();
@@ -264,7 +266,11 @@ function renderList() {
       </a>`).join('') : `
       <div class="empty">
         <p>No purchases${state.filter === 'all' ? ' yet' : ' with this status'}.</p>
-        <div class="btns"><a class="btn primary" href="#/scan">Scan a provider QR code</a><a class="btn" href="#/new">Add a purchase</a></div>
+        <div class="btns">
+          <a class="btn primary" href="#/scan?mode=receipt">${ICON.scan} Scan a receipt</a>
+          <a class="btn" href="#/scan?mode=qr">Scan a refund QR code</a>
+          <a class="btn" href="#/new">Add by hand</a>
+        </div>
       </div>`}
   `;
   view.querySelectorAll('[data-f]').forEach((b) => b.addEventListener('click', () => { state.filter = b.dataset.f; renderList(); }));
@@ -279,7 +285,7 @@ async function renderForm(id, params) {
   if (isNew) {
     const scan = params.get('scan') ? state.scans.find((s) => s.id === params.get('scan')) : null;
     p = {
-      id: uid(), date: scan?.date || defaultDate(), store: scan?.store || '', city: 'Tokyo', item: '',
+      id: params.get('draft') || uid(), date: scan?.date || defaultDate(), store: scan?.store || '', city: 'Tokyo', item: '',
       priceYen: '', taxYen: '', taxRate: '10', consumable: false,
       provider: scan?.provider || '', providerUrl: scan?.url || '', scanId: scan?.id || '',
       status: 'Not registered', cardLast4: '', notes: '', photoCount: 0, createdAt: Date.now(),
@@ -288,6 +294,8 @@ async function renderForm(id, params) {
     p = { ...p };
   }
   state.draft = { id: p.id, isNew, photoIds: [], saved: false };
+  // A receipt photo taken on the Scan screen already belongs to this new purchase.
+  if (isNew && params.get('draft')) state.draft.photoIds = (await db.photosFor(p.id)).map((ph) => ph.id);
   setTitle(isNew ? 'New purchase' : 'Edit purchase');
 
   const seg = (name, options, current) => `
@@ -300,10 +308,10 @@ async function renderForm(id, params) {
   view.innerHTML = `
     <form id="pform" autocomplete="off" novalidate>
       <div class="card">
-        <h2>Receipt photos</h2>
+        <h2>Receipt</h2>
         <div class="photos" id="photos"></div>
         <div class="btns two">
-          <label class="btn primary">${ICON.camera} Take photo<input id="cam" type="file" accept="image/*" capture="environment" hidden></label>
+          <label class="btn primary">${ICON.scan} Scan receipt<input id="cam" type="file" accept="image/*" capture="environment" hidden></label>
           <label class="btn">${ICON.image} Library<input id="lib" type="file" accept="image/*" multiple hidden></label>
         </div>
         <div id="ocrBox" aria-live="polite"></div>
@@ -357,7 +365,7 @@ async function renderForm(id, params) {
     photosEl.querySelectorAll('img').forEach((i) => URL.revokeObjectURL(i.src));
     photosEl.innerHTML = photos.length ? photos.map((ph) => `
       <figure><img src="${URL.createObjectURL(ph.blob)}" alt="Receipt photo"><button type="button" data-del="${esc(ph.id)}" aria-label="Remove photo">×</button></figure>`).join('')
-      : '<p class="muted small" style="grid-column:1/-1;margin:0">No receipt photo yet. Take one and the app reads the total for you.</p>';
+      : '<p class="muted small" style="grid-column:1/-1;margin:0">Scan the receipt and the total and tax fill in automatically.</p>';
     if (ocrState === 'idle') ocrIdle(photos.length > 0);
     photosEl.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
       if (!confirm('Remove this photo?')) return;
@@ -483,6 +491,7 @@ async function renderForm(id, params) {
   $('#cam').addEventListener('change', (e) => { addFiles([...e.target.files]); e.target.value = ''; });
   $('#lib').addEventListener('change', (e) => { addFiles([...e.target.files]); e.target.value = ''; });
   drawPhotos();
+  if (isNew && params.get('ocr')) runOcr();
 
   // Tax auto-fill
   function numVal(n) { return Number(String(f(n).value).replace(/\D/g, '')) || 0; }
@@ -594,13 +603,65 @@ async function renderForm(id, params) {
 }
 
 /* ---------- Scan ---------- */
-function renderScan() {
-  setTitle('Scan provider QR');
+function scanSwitch(mode) {
+  return `
+    <div class="modeswitch" role="tablist" aria-label="What to scan">
+      <a role="tab" href="#/scan?mode=receipt" class="${mode === 'receipt' ? 'on' : ''}" aria-selected="${mode === 'receipt'}">${ICON.scan} Receipt</a>
+      <a role="tab" href="#/scan?mode=qr" class="${mode === 'qr' ? 'on' : ''}" aria-selected="${mode === 'qr'}">${ICON.qr} Refund QR</a>
+    </div>`;
+}
+
+function renderScan(params) {
+  const mode = params?.get('mode') || state.scanMode;
+  state.scanMode = mode === 'qr' ? 'qr' : 'receipt';
+  if (state.scanMode === 'receipt') return renderReceiptScan();
+  renderQrScan();
+}
+
+function renderReceiptScan() {
+  setTitle('Scan');
+  view.innerHTML = `
+    ${scanSwitch('receipt')}
+    <div class="card hero">
+      <div class="hero-ico">${ICON.scan}</div>
+      <h2>Scan a receipt</h2>
+      <p class="muted small">Take a photo of the receipt. The app reads the total and tax, and checks the ${yen(MIN_PRETAX)} tax-free minimum. It all happens on this phone.</p>
+      <div class="btns">
+        <label class="btn primary" id="rcamBtn">${ICON.camera} Take receipt photo<input id="rcam" type="file" accept="image/*" capture="environment" hidden></label>
+        <label class="btn">${ICON.image} Choose from library<input id="rlib" type="file" accept="image/*" hidden></label>
+      </div>
+    </div>
+    <div class="card small">
+      <h3>For a good read</h3>
+      <ul class="tips">
+        <li>Lay the receipt flat in good light, with no shadow or glare.</li>
+        <li>Fill the screen with it. On a long receipt, make sure the total line (合計) is in the photo.</li>
+        <li>Check the amounts against the receipt before saving.</li>
+      </ul>
+    </div>`;
+  const onFile = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    $('#rcamBtn').classList.add('loading');
+    const blob = await compressImage(file);
+    const purchaseId = uid();
+    await db.put('photos', { id: uid(), purchaseId, blob, type: 'image/jpeg', createdAt: Date.now() });
+    location.hash = `#/new?draft=${purchaseId}&ocr=1`;
+  };
+  $('#rcam').addEventListener('change', onFile);
+  $('#rlib').addEventListener('change', onFile);
+}
+
+function renderQrScan() {
+  setTitle('Scan');
   let stream = null;
   let raf = 0;
   let stopped = false;
 
   view.innerHTML = `
+    ${scanSwitch('qr')}
+    <p class="small muted" style="margin:0 0 10px">Scan the refund QR code the store shows you, to save its registration link.</p>
     <div id="scanArea">
       <div class="scanner" id="scanner" hidden>
         <video id="video" playsinline muted></video>
