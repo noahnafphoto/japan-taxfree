@@ -3,11 +3,11 @@ import { makeZip } from './zip.js';
 import { readReceipt, prepareReader, releaseReader, MIN_PRETAX } from './ocr.js';
 
 /* ---------- Constants ---------- */
-const APP_VERSION = '8';
+const APP_VERSION = '9';
 const STATUSES = ['Not registered', 'Registered', 'Refund pending', 'Refunded'];
 const VJW_URL = 'https://www.vjw.digital.go.jp/';
 const TRIP = { start: '2026-12-23', end: '2026-12-28' };
-const DEFAULT_SETTINGS = { usdRate: 155, passportLast4: '', airport: 'HND', departure: '2026-12-28' };
+const DEFAULT_SETTINGS = { usdRate: 155, passportLast4: '', airport: 'HND', departure: '2026-12-28', cards: [], defaultCard: '' };
 
 const CHECKLIST = [
   ['registered', 'Every purchase registered with its refund company'],
@@ -43,6 +43,7 @@ const state = {
   settings: { ...DEFAULT_SETTINGS },
   checklist: {},
   filter: 'all',
+  sort: 'new',
   draft: null, // { id, isNew, photoIds: [] } for the open form
 };
 
@@ -191,6 +192,7 @@ async function load() {
   state.scans = await db.all('scans');
   state.settings = { ...DEFAULT_SETTINGS, ...((await db.get('kv', 'settings')) || {}) };
   state.checklist = (await db.get('kv', 'checklist')) || {};
+  state.sort = (await db.get('kv', 'sort')) || 'new';
 }
 const saveSettings = () => db.put('kv', state.settings, 'settings');
 const saveChecklist = () => db.put('kv', state.checklist, 'checklist');
@@ -235,12 +237,21 @@ async function route() {
 function setTitle(t) { $('#title').textContent = t; document.title = t + ' · Tax-Free'; }
 
 /* ---------- List ---------- */
+const byDate = (a, b) => (a.date || '').localeCompare(b.date || '') || a.createdAt - b.createdAt;
+const price = (p) => Number(p.priceYen) || 0;
+const SORTS = {
+  new: ['Newest', (a, b) => byDate(b, a)],
+  old: ['Oldest', byDate],
+  high: ['Price: high to low', (a, b) => price(b) - price(a)],
+  low: ['Price: low to high', (a, b) => price(a) - price(b)],
+  store: ['Store A–Z', (a, b) => (a.store || '').localeCompare(b.store || '') || byDate(a, b)],
+};
 function renderList() {
   setTitle('Purchases');
   const under = underMinimum();
   const list = [...state.purchases]
     .filter((p) => state.filter === 'all' || p.status === state.filter)
-    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt);
+    .sort(SORTS[state.sort]?.[1] || SORTS.new[1]);
 
   const pend = pending();
   const notReg = state.purchases.filter((p) => p.status === 'Not registered').length;
@@ -250,8 +261,9 @@ function renderList() {
       <div class="kpi"><div class="v">${yen(pend.reduce((s, p) => s + tax(p), 0))}</div><div class="l">Tax to come back</div></div>
       <div class="kpi"><div class="v">${state.purchases.length}</div><div class="l">${notReg ? `<span class="pill-warn">${notReg} not registered</span>` : 'Purchases'}</div></div>
     </div>
-    ${state.purchases.length ? `<div class="filters" role="group" aria-label="Filter by status">
-      ${['all', ...STATUSES].map((s) => `<button data-f="${esc(s)}" class="${state.filter === s ? 'on' : ''}">${s === 'all' ? 'All' : esc(s)}</button>`).join('')}
+    ${state.purchases.length ? `<div class="listbar">
+      <select id="fsel" aria-label="Show">${['all', ...STATUSES].map((s) => `<option value="${esc(s)}" ${state.filter === s ? 'selected' : ''}>${s === 'all' ? 'All' : esc(s)}</option>`).join('')}</select>
+      <select id="ssel" aria-label="Sort">${Object.entries(SORTS).map(([k, [label]]) => `<option value="${k}" ${state.sort === k ? 'selected' : ''}>${label}</option>`).join('')}</select>
     </div>` : ''}
     ${list.length ? list.map((p) => `
       <a class="card purchase" href="#/edit/${esc(p.id)}">
@@ -268,7 +280,8 @@ function renderList() {
         ${state.filter === 'all' ? `<a class="btn primary" href="#/new">${ICON.plus} Add a purchase</a>` : ''}
       </div>`}
   `;
-  view.querySelectorAll('[data-f]').forEach((b) => b.addEventListener('click', () => { state.filter = b.dataset.f; renderList(); }));
+  $('#fsel')?.addEventListener('change', (e) => { state.filter = e.target.value; renderList(); });
+  $('#ssel')?.addEventListener('change', (e) => { state.sort = e.target.value; db.put('kv', state.sort, 'sort'); renderList(); });
 }
 
 /* ---------- Form ---------- */
@@ -282,10 +295,13 @@ async function renderForm(id, params) {
       id: uid(), date: defaultDate(), store: '', city: 'Tokyo', item: '',
       priceYen: '', taxYen: '', taxRate: '10', consumable: false,
       provider: '', providerUrl: '',
-      status: 'Not registered', cardLast4: '', notes: '', photoCount: 0, createdAt: Date.now(),
+      status: 'Not registered', notes: '', photoCount: 0, createdAt: Date.now(), items: [],
+      ...defaultPayment(),
     };
   } else {
     p = { ...p };
+    if (!p.items) p.items = p.item ? [{ name: p.item, price: '' }] : [];
+    if (!p.payment) p.payment = p.cardLast4 ? 'card' : '';
   }
   state.draft = { id: p.id, isNew, photoIds: [], saved: false };
   setTitle(isNew ? 'New purchase' : 'Edit purchase');
@@ -304,7 +320,7 @@ async function renderForm(id, params) {
       <div class="card">
         <h2 class="step"><span>1</span> Receipt</h2>
         <div class="photos" id="photos"></div>
-        <label class="btn primary">${ICON.camera} Scan receipt<input id="cam" type="file" accept="image/*" capture="environment" hidden></label>
+        <button type="button" class="btn primary" id="cam">${ICON.camera} Scan receipt</button>
         <label class="linkbtn">Choose from library<input id="lib" type="file" accept="image/*" multiple hidden></label>
         <div id="ocrBox" aria-live="polite"></div>
         <div id="qual" aria-live="polite"></div>
@@ -323,7 +339,9 @@ async function renderForm(id, params) {
           <label class="field"><span>Price incl. tax (¥)</span><input name="priceYen" inputmode="numeric" pattern="[0-9]*" value="${esc(p.priceYen)}" placeholder="0"></label>
           <label class="field"><span>Date</span><input type="date" name="date" value="${esc(p.date)}"></label>
         </div>
-        <label class="field" style="margin-bottom:0"><span>Item</span><input name="item" value="${esc(p.item)}" placeholder="What you bought"></label>
+        <div class="field"><span>Items</span><div id="items"></div>
+          <button type="button" class="linkbtn left" id="addItem">${ICON.plus} Add item</button></div>
+        <div class="field" style="margin-bottom:0"><span>Paid with</span><div id="pay"></div><div id="payNote"></div></div>
         <details class="more">
           <summary>More</summary>
           <label class="field"><span>Tax (¥)</span><input name="taxYen" inputmode="numeric" pattern="[0-9]*" value="${esc(p.taxYen)}" placeholder="0"></label>
@@ -339,7 +357,6 @@ async function renderForm(id, params) {
             <datalist id="provlist">${providers().map((v) => `<option value="${esc(v)}">`).join('')}</datalist>
           </label>
           <label class="field"><span>Registration link</span><input name="providerUrl" type="url" inputmode="url" value="${esc(p.providerUrl)}" placeholder="https://…"></label>
-          <label class="field"><span>Refund card, last 4 digits</span><input name="cardLast4" inputmode="numeric" pattern="[0-9]*" value="${esc(p.cardLast4)}" placeholder="1234"></label>
           <label class="field"><span>City</span><input name="city" value="${esc(p.city)}"></label>
           <label class="field" style="margin-bottom:0"><span>Notes</span><textarea name="notes">${esc(p.notes)}</textarea></label>
         </details>
@@ -382,7 +399,7 @@ async function renderForm(id, params) {
       if (stored) { stored.photoCount = n; await db.put('purchases', stored); }
     }
   }
-  async function addFiles(files) {
+  async function addFiles(files, { read = true } = {}) {
     let lastBlob = null;
     for (const file of files) {
       const blob = await compressImage(file);
@@ -395,7 +412,7 @@ async function renderForm(id, params) {
     drawPhotos();
     // Every new receipt photo is read, and its numbers replace what's in the form.
     if (lastBlob) {
-      runOcr(lastBlob);
+      if (read) runOcr(lastBlob);
       // Many receipts carry the refund registration QR code: pick it up from the same photo.
       qrFromBlob(lastBlob).then((data) => {
         if (!data || !isHttpUrl(data) || !document.body.contains(form)) return;
@@ -407,6 +424,64 @@ async function renderForm(id, params) {
       });
     }
   }
+
+  const auto = { store: '', items: '' };
+
+  /* Items: one row per thing bought */
+  const itemsEl = $('#items');
+  function drawItems(list) {
+    const rows = list.length ? list : [{ name: '', price: '' }];
+    itemsEl.innerHTML = rows.map((it) => `
+      <div class="item-row">
+        <input class="iname" value="${esc(it.name)}" placeholder="Item" aria-label="Item">
+        <input class="iprice" inputmode="numeric" pattern="[0-9]*" value="${esc(it.price)}" placeholder="¥" aria-label="Item price">
+        <button type="button" class="x" aria-label="Remove item">×</button>
+      </div>`).join('');
+    itemsEl.querySelectorAll('.x').forEach((b) => b.addEventListener('click', () => {
+      b.parentElement.remove();
+      if (!itemsEl.children.length) drawItems([]);
+    }));
+  }
+  const itemsNow = () => [...itemsEl.querySelectorAll('.item-row')]
+    .map((r) => ({ name: r.querySelector('.iname').value.trim(), price: Number(r.querySelector('.iprice').value.replace(/\D/g, '')) || '' }))
+    .filter((it) => it.name || it.price);
+  drawItems(p.items);
+  $('#addItem').addEventListener('click', () => {
+    drawItems([...itemsNow(), { name: '', price: '' }]);
+    const names = itemsEl.querySelectorAll('.iname');
+    names[names.length - 1].focus();
+  });
+
+  /* Paid with: saved cards (last 4 only), cash or IC card */
+  const payEl = $('#pay');
+  let payOpts = [];
+  function drawPay(sel) {
+    const cards = state.settings.cards || [];
+    payOpts = cards.map((c) => ({ v: 'card', last4: c.last4, label: `${c.label || 'Card'} ${c.last4}` }));
+    if (sel?.v === 'card' && sel.last4 && !cards.some((c) => c.last4 === sel.last4)) payOpts.unshift({ v: 'card', last4: sel.last4, label: `Card ${sel.last4}` });
+    if (!payOpts.length) payOpts.push({ v: 'card', last4: '', label: 'Card' });
+    payOpts.push({ v: 'cash', label: 'Cash' }, { v: 'ic', label: 'IC card' });
+    let i = sel ? payOpts.findIndex((o) => o.v === sel.v && (o.v !== 'card' || !sel.last4 || o.last4 === sel.last4)) : -1;
+    payEl.innerHTML = seg('pay', payOpts.map((o, n) => [String(n), o.label]), String(i));
+    payEl.querySelectorAll('input').forEach((r) => r.addEventListener('change', payNote));
+    payNote();
+  }
+  function payNote() {
+    const o = payNow();
+    $('#payNote').innerHTML = o && o.v !== 'card'
+      ? `<div class="line small muted">${ICON.check}<span>${o.v === 'cash' ? 'Cash' : 'IC card'} still qualifies. The refund goes to the method you choose with the refund company.</span></div>` : '';
+  }
+  const payNow = () => payOpts[Number(form.querySelector('input[name=pay]:checked')?.value)] || null;
+  function setPayment(v, last4) {
+    if (v === 'card' && !last4) {
+      const cur = payNow();
+      if (cur?.v === 'card') return; // keep the chosen card
+      const def = (state.settings.cards || []).find((c) => c.id === state.settings.defaultCard) || (state.settings.cards || [])[0];
+      last4 = def?.last4 || '';
+    }
+    drawPay({ v, last4 });
+  }
+  drawPay(p.payment ? { v: p.payment, last4: p.cardLast4 } : null);
 
   /* Receipt reading (on device) */
   const ocrBox = $('#ocrBox');
@@ -428,8 +503,6 @@ async function renderForm(id, params) {
         <div class="row between small"><span id="ocrMsg">Reading receipt…</span><span id="ocrPct" class="muted"></span></div>
         <div class="bar"><div class="fill busy" id="ocrFill"></div></div>
       </div>`;
-    // One bar across all steps. If the reader is already loaded, reading fills the whole bar.
-    let loading = false;
     const setProgress = (pct, msg) => {
       const fill = $('#ocrFill');
       if (!fill) return;
@@ -440,13 +513,7 @@ async function renderForm(id, params) {
       if (msg) $('#ocrMsg').textContent = msg;
     };
     try {
-      const r = await readReceipt(blob, (m) => {
-        const pr = m.progress || 0;
-        if (m.status === 'loading tesseract core') { loading = true; setProgress(pr * 25, 'Starting receipt reader…'); }
-        else if (m.status === 'loading language traineddata') { loading = true; setProgress(25 + pr * 25, 'Loading Japanese text model…'); }
-        else if (/initializ/.test(m.status)) setProgress(loading ? 52 : 3, 'Starting receipt reader…');
-        else if (m.status === 'recognizing text') setProgress(loading ? 55 + pr * 45 : 3 + pr * 97, 'Reading receipt…');
-      });
+      const r = await readReceipt(blob, ocrProgress(setProgress));
       setProgress(100, 'Done');
       if (r.found) haptic();
       db.put('kv', true, 'ocrReady');
@@ -481,9 +548,24 @@ async function renderForm(id, params) {
       updateTax(true);
     }
     if (r.date && isNew && r.date >= '2026-01-01' && r.date <= '2027-12-31') f('date').value = r.date;
+    // Only replace what the person hasn't typed over.
+    const st = f('store').value.trim();
+    if (r.store && (!st || st === auto.store)) { f('store').value = r.store; auto.store = r.store; }
+    if (r.items?.length && (!itemsNow().length || JSON.stringify(itemsNow()) === auto.items)) {
+      drawItems(r.items);
+      auto.items = JSON.stringify(itemsNow());
+    }
+    if (r.payment) setPayment(r.payment, r.cardLast4);
     updateQual();
   }
-  $('#cam').addEventListener('change', (e) => { addFiles([...e.target.files]); e.target.value = ''; });
+  async function scanWithCamera() {
+    const res = await openReceiptCamera((blob, set) => readReceipt(blob, ocrProgress(set)));
+    if (!res || !document.body.contains(form)) return;
+    await addFiles([res.blob], { read: false });
+    if (res.result) { db.put('kv', true, 'ocrReady'); showOcr(res.result); }
+    else { ocrState = 'result'; ocrBox.innerHTML = `<div class="line warn">${ICON.alert}<span>No total found. Type it below.</span></div>`; }
+  }
+  $('#cam').addEventListener('click', scanWithCamera);
   $('#lib').addEventListener('change', (e) => { addFiles([...e.target.files]); e.target.value = ''; });
   drawPhotos();
 
@@ -563,12 +645,6 @@ async function renderForm(id, params) {
   });
   updateTax(false);
 
-  // Last-4 guard
-  f('cardLast4').addEventListener('input', (e) => {
-    const raw = e.target.value.replace(/\D/g, '');
-    if (raw.length > 4) toast('Only the last 4 digits are kept');
-    e.target.value = raw.slice(-4);
-  });
 
 
   $('#del')?.addEventListener('click', async () => {
@@ -591,7 +667,8 @@ async function renderForm(id, params) {
       store: f('store').value.trim(),
       date: f('date').value,
       city: f('city').value.trim(),
-      item: f('item').value.trim(),
+      items: itemsNow(),
+      item: itemsNow().map((it) => it.name).filter(Boolean).join(', '),
       priceYen: num('priceYen'),
       taxYen: num('taxYen'),
       taxRate: rateVal(),
@@ -599,7 +676,8 @@ async function renderForm(id, params) {
       provider: f('provider').value.trim(),
       providerUrl,
       status: form.querySelector('input[name=status]:checked')?.value || 'Not registered',
-      cardLast4: last4(f('cardLast4').value),
+      payment: payNow()?.v || '',
+      cardLast4: payNow()?.v === 'card' ? last4(payNow().last4 || '') : '',
       notes: notes.text,
       photoCount: (await db.photosFor(p.id)).length,
     });
@@ -609,6 +687,9 @@ async function renderForm(id, params) {
     toast(q && q.total < MIN_PRETAX ? `Saved. Under the ${yen(MIN_PRETAX)} minimum at this store today.` : notes.changed ? 'Saved. Long numbers in notes were masked.' : 'Saved');
     location.hash = '#/list';
   });
+
+  // Add goes straight to the camera.
+  if (isNew && !params?.get?.('manual')) scanWithCamera();
 
   // If a new purchase is abandoned, drop its photos.
   cleanup = async () => {
@@ -620,6 +701,137 @@ async function renderForm(id, params) {
   };
 }
 
+/* ---------- Receipt reader progress: one bar across all steps ---------- */
+function ocrProgress(set) {
+  let loading = false;
+  return (m) => {
+    const pr = m.progress || 0;
+    if (m.status === 'loading tesseract core') { loading = true; set(pr * 25, 'Starting receipt reader…'); }
+    else if (m.status === 'loading language traineddata') { loading = true; set(25 + pr * 25, 'Loading Japanese text model…'); }
+    else if (/initializ/.test(m.status)) set(loading ? 52 : 3, 'Starting receipt reader…');
+    else if (m.status === 'recognizing text') set(loading ? 55 + pr * 45 : 3 + pr * 97, 'Reading receipt…');
+  };
+}
+
+/* ---------- Receipt camera ---------- */
+// Live camera with a receipt outline. Take the photo, it's read on the spot:
+// the outline turns green (with a tap) when the total is found. Resolves { blob, result } or null.
+function openReceiptCamera(read) {
+  return new Promise((resolve) => {
+    const sheet = document.createElement('div');
+    sheet.className = 'sheet cam';
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-label', 'Scan receipt');
+    sheet.innerHTML = `
+      <div class="scanner receipt">
+        <video playsinline muted></video><img class="still" alt="" hidden>
+        <div class="frame"></div>
+        <div class="hint">Fit the whole receipt in the frame</div>
+        <div class="cam-progress" hidden><div class="bar"><div class="fill busy"></div></div></div>
+      </div>
+      <div class="cam-bar" data-live>
+        <label class="cam-side">Library<input type="file" accept="image/*" hidden></label>
+        <button type="button" class="shutter" aria-label="Take photo"></button>
+        <button type="button" class="cam-side" data-cancel>Cancel</button>
+      </div>
+      <div class="cam-bar" data-after hidden>
+        <button type="button" class="btn" data-retake>Retake</button>
+        <button type="button" class="btn" data-keep>Keep photo</button>
+      </div>`;
+    document.body.appendChild(sheet);
+    const q = (sel) => sheet.querySelector(sel);
+    const video = q('video'), still = q('.still'), frame = q('.frame'), hint = q('.hint');
+    const prog = q('.cam-progress'), fill = q('.fill');
+    let stream = null, done = false, shot = null;
+
+    const stop = () => { if (stream) stream.getTracks().forEach((t) => t.stop()); stream = null; };
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      stop();
+      if (still.src) URL.revokeObjectURL(still.src);
+      sheet.remove();
+      closeScanner = null;
+      resolve(val);
+    };
+    closeScanner = () => finish(null);
+
+    const live = () => {
+      shot = null;
+      frame.className = 'frame';
+      still.hidden = true;
+      prog.hidden = true;
+      q('[data-after]').hidden = true;
+      q('[data-live]').hidden = false;
+      hint.textContent = 'Fit the whole receipt in the frame';
+      if (stream) video.play().catch(() => {});
+    };
+
+    async function process(blob, fromLibrary) {
+      shot = blob;
+      if (fromLibrary) { still.src = URL.createObjectURL(blob); still.hidden = false; }
+      video.pause();
+      q('[data-live]').hidden = true;
+      prog.hidden = false;
+      fill.className = 'fill busy';
+      fill.style.width = '';
+      hint.textContent = 'Reading receipt…';
+      let result = null;
+      try {
+        result = await read(blob, (pct) => { fill.classList.remove('busy'); fill.style.width = Math.max(3, Math.min(100, pct)) + '%'; });
+      } catch { result = null; }
+      if (done) return;
+      prog.hidden = true;
+      if (result?.found) {
+        frame.classList.add('found');
+        hint.textContent = `✓ ${yen(result.total)}${result.store ? ' · ' + result.store : ''}`;
+        haptic();
+        setTimeout(() => finish({ blob, result }), 900);
+      } else {
+        frame.classList.add('miss');
+        hint.textContent = "Couldn't find the total";
+        q('[data-after]').hidden = false;
+        q('[data-retake]').hidden = !stream;
+      }
+    }
+
+    q('.shutter').addEventListener('click', () => {
+      if (!stream || video.readyState < 2) return;
+      const w = video.videoWidth, h = video.videoHeight;
+      const scale = Math.min(1, 3000 / Math.max(w, h));
+      const c = document.createElement('canvas');
+      c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+      c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+      c.toBlob((b) => b && process(b, false), 'image/jpeg', 0.92);
+    });
+    q('[data-cancel]').addEventListener('click', () => finish(null));
+    q('[data-retake]').addEventListener('click', live);
+    q('[data-keep]').addEventListener('click', () => shot && finish({ blob: shot, result: null }));
+    sheet.querySelectorAll('input[type=file]').forEach((inp) => inp.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (file) process(file, true);
+    }));
+
+    (async () => {
+      const noCam = (msg) => {
+        hint.innerHTML = `${msg}<br><label class="linkbtn" style="color:#fff">Open camera<input type="file" accept="image/*" capture="environment" hidden></label>`;
+        hint.querySelector('input').addEventListener('change', (e) => { const fl = e.target.files[0]; e.target.value = ''; if (fl) process(fl, true); });
+        q('.shutter').disabled = true;
+      };
+      if (!navigator.mediaDevices?.getUserMedia) { noCam('Live camera not available.'); return; }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false });
+        if (done) { stop(); return; }
+        video.srcObject = stream;
+        await video.play();
+      } catch {
+        noCam('Camera blocked.');
+      }
+    })();
+  });
+}
+
 /* ---------- Receipt viewer ---------- */
 // Full-screen photo; tap to zoom in, scroll around, tap again to fit.
 function openViewer(blob) {
@@ -628,11 +840,13 @@ function openViewer(blob) {
   v.className = 'viewer';
   v.setAttribute('role', 'dialog');
   v.setAttribute('aria-label', 'Receipt photo');
-  v.innerHTML = `<div class="viewer-img"><img src="${url}" alt="Receipt photo"></div><button type="button" class="btn">Done</button>`;
+  v.innerHTML = `<div class="viewer-img"><img src="${url}" alt="Receipt photo"></div>
+    <div class="btns two"><button type="button" class="btn" data-save>${ICON.download} Save</button><button type="button" class="btn" data-done>Done</button></div>`;
   document.body.appendChild(v);
   const close = () => { URL.revokeObjectURL(url); v.remove(); window.removeEventListener('hashchange', close); };
   v.querySelector('img').addEventListener('click', (e) => e.currentTarget.classList.toggle('zoomed'));
-  v.querySelector('button').addEventListener('click', close);
+  v.querySelector('[data-done]').addEventListener('click', close);
+  v.querySelector('[data-save]').addEventListener('click', () => shareFiles([new File([blob], `receipt-${today()}.jpg`, { type: 'image/jpeg' })]));
   window.addEventListener('hashchange', close);
 }
 
@@ -831,6 +1045,14 @@ function renderAirport() {
 }
 
 /* ---------- Export & settings ---------- */
+const itemText = (p) => (p.items?.length ? p.items.map((it) => it.name + (it.price ? ' ' + yen(it.price) : '')).join('; ') : p.item || '');
+const payText = (p) => ({ card: 'Card' + (p.cardLast4 ? ' ••••' + p.cardLast4 : ''), cash: 'Cash', ic: 'IC card' })[p.payment] || (p.cardLast4 ? '••••' + p.cardLast4 : '');
+function defaultPayment() {
+  const cards = state.settings.cards || [];
+  const c = cards.find((x) => x.id === state.settings.defaultCard) || cards[0];
+  return c ? { payment: 'card', cardLast4: c.last4 } : { payment: '', cardLast4: '' };
+}
+
 function safeName(s) {
   return String(s || '').replace(/[\\/:*?"<>|\s]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'store';
 }
@@ -857,15 +1079,15 @@ async function buildExport() {
 }
 
 function buildCsv(rows, photoNames = {}) {
-  const head = ['Date', 'Store', 'City', 'Item', 'Price JPY (incl. tax)', 'Tax JPY', 'Pre-tax JPY', 'Tax USD', 'Consumable', 'Refund provider', 'Status', 'Refund card last 4', 'Provider link', 'Receipt photos', 'Notes'];
+  const head = ['Date', 'Store', 'City', 'Items', 'Price JPY (incl. tax)', 'Tax JPY', 'Pre-tax JPY', 'Tax USD', 'Consumable', 'Refund provider', 'Status', 'Paid with', 'Provider link', 'Receipt photos', 'Notes'];
   const q = (v) => { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   const lines = [head.map(q).join(',')];
   for (const p of rows) {
     lines.push([
-      p.date, p.store, p.city, p.item, p.priceYen, p.taxYen,
+      p.date, p.store, p.city, itemText(p), p.priceYen, p.taxYen,
       (Number(p.priceYen) || 0) - tax(p),
       ((tax(p)) / (Number(state.settings.usdRate) || 1)).toFixed(2),
-      p.consumable ? 'Yes' : 'No', p.provider, p.status, p.cardLast4, p.providerUrl,
+      p.consumable ? 'Yes' : 'No', p.provider, p.status, payText(p), p.providerUrl,
       (photoNames[p.id] || []).join(' '), p.notes,
     ].map(q).join(','));
   }
@@ -882,8 +1104,8 @@ function summaryTable(rows, photoNames = {}) {
   <p>Trip: Tokyo, Dec 23–28, 2026 · Generated ${esc(new Date().toLocaleString())}${state.settings.passportLast4 ? ` · Passport ••••${esc(state.settings.passportLast4)}` : ''}</p>
   <p><b>${rows.length}</b> purchases · Spent <b>${yen(totalPrice)}</b> · Tax <b>${yen(totalTax)}</b> · Still pending <b>${yen(pendTax)}</b> (≈ ${usd(pendTax)} at ¥${esc(state.settings.usdRate)}/USD)</p>
   <table>
-    <thead><tr><th>Date</th><th>Store</th><th>Item</th><th class="num">Price ¥</th><th class="num">Tax ¥</th><th>Cons.</th><th>Provider</th><th>Status</th><th>Card</th><th>Receipts</th></tr></thead>
-    <tbody>${rows.map((p) => `<tr><td>${esc(p.date)}</td><td>${esc(p.store)}${p.city ? '<br><small>' + esc(p.city) + '</small>' : ''}</td><td>${esc(p.item)}</td><td class="num">${yen(p.priceYen)}</td><td class="num">${yen(p.taxYen)}</td><td>${p.consumable ? 'Yes' : 'No'}</td><td>${esc(p.provider)}</td><td>${esc(p.status)}</td><td>${p.cardLast4 ? '••••' + esc(p.cardLast4) : ''}</td><td>${(photoNames[p.id] || []).map((n) => esc(n.split('/').pop())).join('<br>') || (p.photoCount ? p.photoCount + ' photo(s)' : '—')}</td></tr>`).join('')}</tbody>
+    <thead><tr><th>Date</th><th>Store</th><th>Item</th><th class="num">Price ¥</th><th class="num">Tax ¥</th><th>Cons.</th><th>Provider</th><th>Status</th><th>Paid</th><th>Receipts</th></tr></thead>
+    <tbody>${rows.map((p) => `<tr><td>${esc(p.date)}</td><td>${esc(p.store)}${p.city ? '<br><small>' + esc(p.city) + '</small>' : ''}</td><td>${esc(itemText(p))}</td><td class="num">${yen(p.priceYen)}</td><td class="num">${yen(p.taxYen)}</td><td>${p.consumable ? 'Yes' : 'No'}</td><td>${esc(p.provider)}</td><td>${esc(p.status)}</td><td>${esc(payText(p))}</td><td>${(photoNames[p.id] || []).map((n) => esc(n.split('/').pop())).join('<br>') || (p.photoCount ? p.photoCount + ' photo(s)' : '—')}</td></tr>`).join('')}</tbody>
   </table>`;
 }
 
@@ -891,6 +1113,30 @@ function buildSummaryHtml(rows, photoNames) {
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Japan tax-free summary</title>
   <style>body{font:14px -apple-system,sans-serif;margin:20px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #999;padding:4px 6px;text-align:left;vertical-align:top}.num{text-align:right}</style>
   </head><body>${summaryTable(rows, photoNames)}</body></html>`;
+}
+
+// Share sheet: "Save Image" puts photos in Photos, "Save to Files" in a folder you pick.
+async function shareFiles(files) {
+  if (navigator.canShare?.({ files })) {
+    try { await navigator.share({ files }); return true; } catch (e) { if (e.name === 'AbortError') return true; }
+  }
+  for (const fl of files) {
+    const url = URL.createObjectURL(fl);
+    const a = document.createElement('a');
+    a.href = url; a.download = fl.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+  return true;
+}
+
+async function receiptFiles() {
+  const out = [];
+  for (const p of [...state.purchases].sort(byDate)) {
+    const photos = await db.photosFor(p.id);
+    photos.forEach((ph, i) => out.push(new File([ph.blob], `${p.date || 'nodate'}_${safeName(p.store)}${photos.length > 1 ? '_' + (i + 1) : ''}.jpg`, { type: 'image/jpeg' })));
+  }
+  return out;
 }
 
 async function shareOrDownload(blob, filename) {
@@ -914,9 +1160,9 @@ function renderMore(mode) {
   view.innerHTML = isExport ? `
     <div class="card">
       <h2>Export</h2>
-      <p class="small muted">ZIP holds every receipt photo, <code>purchases.csv</code> and a printable <code>summary.html</code>. Share it to Files, AirDrop or email on airport Wi-Fi.</p>
       <div class="btns">
-        <button class="btn primary" id="exZip">${ICON.download} Export ZIP (photos + CSV)</button>
+        <button class="btn primary" id="exPhotos">${ICON.image} Save receipt photos</button>
+        <button class="btn" id="exZip">${ICON.download} Export ZIP (photos + CSV)</button>
         <button class="btn" id="exCsv">CSV only</button>
         <button class="btn" id="exPdf">Print / Save as PDF</button>
       </div>
@@ -932,6 +1178,16 @@ function renderMore(mode) {
           <label class="field"><span>Departure date</span><input type="date" name="departure" value="${esc(s.departure)}"></label>
         </div>
         <button class="btn primary" type="submit">Save settings</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2>Cards</h2>
+      <div id="cards"></div>
+      <form id="cardf" class="item-row">
+        <input name="label" placeholder="Name (Visa)" aria-label="Card name">
+        <input name="last4" inputmode="numeric" pattern="[0-9]*" placeholder="Last 4" aria-label="Last 4 digits">
+        <button class="btn small-btn" type="submit">Add</button>
       </form>
     </div>
 
@@ -988,6 +1244,11 @@ function bindExport() {
       btn.disabled = false; btn.innerHTML = `${ICON.download} Export ZIP (photos + CSV)`;
     }
   });
+  $('#exPhotos').addEventListener('click', async () => {
+    const files = await receiptFiles();
+    if (!files.length) { toast('No receipt photos yet'); return; }
+    await shareFiles(files);
+  });
   $('#exCsv').addEventListener('click', async () => {
     const rows = [...state.purchases].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
     await shareOrDownload(new Blob([buildCsv(rows)], { type: 'text/csv' }), `japan-taxfree-${today()}.csv`);
@@ -1003,6 +1264,42 @@ function bindExport() {
 
 function bindSettings() {
   $('#vjwOpen').addEventListener('click', () => openExternal(VJW_URL));
+
+  // Saved cards: a name and the last 4 digits only. The default is picked for new purchases.
+  const drawCards = () => {
+    const cards = state.settings.cards || [];
+    $('#cards').innerHTML = cards.map((c) => `
+      <div class="card-row">
+        <button type="button" class="star ${c.id === state.settings.defaultCard ? 'on' : ''}" data-def="${esc(c.id)}" aria-label="Make default">${c.id === state.settings.defaultCard ? 'Default' : 'Set default'}</button>
+        <span>${esc(c.label || 'Card')} ••••${esc(c.last4)}</span>
+        <button type="button" class="x" data-rm="${esc(c.id)}" aria-label="Remove card">×</button>
+      </div>`).join('');
+    $('#cards').querySelectorAll('[data-def]').forEach((b) => b.addEventListener('click', async () => {
+      state.settings.defaultCard = b.dataset.def; await saveSettings(); drawCards();
+    }));
+    $('#cards').querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', async () => {
+      state.settings.cards = cards.filter((c) => c.id !== b.dataset.rm);
+      if (state.settings.defaultCard === b.dataset.rm) state.settings.defaultCard = state.settings.cards[0]?.id || '';
+      await saveSettings(); drawCards();
+    }));
+  };
+  drawCards();
+  const cf = $('#cardf');
+  cf.elements.last4.addEventListener('input', (e) => {
+    const raw = e.target.value.replace(/\D/g, '');
+    if (raw.length > 4) toast('Only the last 4 digits are kept');
+    e.target.value = raw.slice(-4);
+  });
+  cf.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const l4 = last4(cf.elements.last4.value);
+    if (l4.length !== 4) { toast('Enter the last 4 digits'); return; }
+    const c = { id: uid(), label: cf.elements.label.value.trim().slice(0, 20), last4: l4 };
+    state.settings.cards = [...(state.settings.cards || []), c];
+    if (!state.settings.defaultCard) state.settings.defaultCard = c.id;
+    await saveSettings();
+    cf.reset(); drawCards();
+  });
   $('#setf').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fm = e.target.elements;

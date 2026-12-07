@@ -270,3 +270,40 @@ details.card > summary { list-style-position: inside; }
 .viewer-img img.zoomed { width: 250%; max-width: none; cursor: zoom-out; }
 .viewer .btn { margin-top: 10px; background: #26262a; border-color: #3a3a40; color: #fff; }
 .check > span { overflow-wrap: anywhere; }
+
+/* List: filter + sort */
+.listbar { display: flex; gap: 8px; margin-bottom: 10px; }
+.listbar select { flex: 1; min-width: 0; min-height: 40px; padding: 6px 30px 6px 12px; font-size: 15px; border-radius: 99px; }
+
+/* Items and saved cards */
+.item-row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+.item-row input { min-width: 0; }
+.item-row .iname, .item-row input[name=label] { flex: 1 1 60%; }
+.item-row .iprice, .item-row input[name=last4] { flex: 0 0 96px; text-align: right; }
+.item-row .btn.small-btn { width: auto; flex: none; min-height: 44px; margin: 0; }
+.x { flex: none; width: 40px; height: 44px; border: 0; background: none; color: var(--muted); font-size: 22px; cursor: pointer; }
+.linkbtn.left { justify-content: flex-start; width: auto; gap: 6px; padding-left: 0; }
+.linkbtn .i { width: 18px; height: 18px; }
+.card-row { display: flex; align-items: center; gap: 8px; min-height: 44px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+.card-row span { flex: 1; }
+.star { border: 1px solid var(--line); background: none; color: var(--muted); border-radius: 99px; padding: 4px 10px; font: inherit; font-size: 13px; min-height: 32px; }
+.star.on { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+#payNote .line { margin-top: 6px; }
+
+/* Receipt camera */
+.sheet.cam { padding-bottom: calc(8px + var(--safe-b)); }
+.scanner.receipt { aspect-ratio: auto; flex: 1; min-height: 0; }
+.scanner.receipt .frame { inset: 5% 9% 12%; border-radius: 12px; }
+.scanner .frame.miss { border-color: #ffb020; border-width: 4px; }
+.scanner .still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.scanner .hint { padding: 0 16px; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+.cam-progress { position: absolute; left: 24px; right: 24px; bottom: 48px; }
+.cam-progress .bar { background: rgba(255,255,255,.3); }
+.cam-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 6px 4px; }
+.cam-bar[hidden] { display: none; }
+.cam-bar .btn { flex: 1; }
+.cam-side { flex: 1; min-height: 44px; display: flex; align-items: center; justify-content: center; border: 0; background: none; color: #fff; font: inherit; font-size: 17px; cursor: pointer; }
+.shutter { flex: none; width: 76px; height: 76px; border-radius: 50%; background: #fff; border: 5px solid #000; box-shadow: 0 0 0 4px #fff; cursor: pointer; }
+.shutter:active { transform: scale(.94); }
+.shutter:disabled { opacity: .35; }
+.sheet.cam { display: flex; flex-direction: column; overflow: hidden; background: #000; z-index: 60; }

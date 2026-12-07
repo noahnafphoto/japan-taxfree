@@ -183,7 +183,136 @@ export function parseReceipt(rawText) {
     if (fits && totals.length) confidence = 'high';
   }
 
-  return { total, tax, taxSource, date: findDate(text), confidence, found: total > 0 };
+  return {
+    total, tax, taxSource, date: findDate(text), confidence, found: total > 0,
+    store: findStore(lines), items: findItems(lines), ...findPayment(text),
+  };
+}
+
+/* ---------- Store name, items, payment ---------- */
+
+// Big tax-free chains, matched with spaces removed. Names as the chains write them in English.
+const CHAINS = [
+  [/ドン・?キホーテ|ドンキ|DONQUIJOTE/i, 'Don Quijote'], [/ビックカメラ|BICCAMERA/i, 'Bic Camera'],
+  [/ヨドバシ|YODOBASHI/i, 'Yodobashi Camera'], [/ユニクロ|UNIQLO/i, 'Uniqlo'], [/ジーユー/, 'GU'],
+  [/無印良品|MUJI/i, 'MUJI'], [/マツモトキヨシ|マツキヨ/, 'Matsumoto Kiyoshi'], [/ココカラファイン/, 'Cocokara Fine'],
+  [/ツルハ/, 'Tsuruha Drug'], [/サンドラッグ/, 'Sun Drug'], [/ダイコク/, 'Daikoku Drug'], [/スギ薬局/, 'Sugi Pharmacy'],
+  [/ウエルシア/, 'Welcia'], [/ロフト|LOFT/i, 'LOFT'], [/ハンズ|HANDS/i, 'Hands'], [/伊勢丹|ISETAN/i, 'Isetan'],
+  [/三越|MITSUKOSHI/i, 'Mitsukoshi'], [/高島屋|TAKASHIMAYA/i, 'Takashimaya'], [/大丸|DAIMARU/i, 'Daimaru'],
+  [/松屋銀座/, 'Matsuya Ginza'], [/西武|SEIBU/i, 'Seibu'], [/阪急|HANKYU/i, 'Hankyu'], [/ラオックス|LAOX/i, 'Laox'],
+  [/エディオン/, 'Edion'], [/ヤマダ/, 'Yamada Denki'], [/ケーズ/, "K's Denki"], [/ポケモンセンター|POKEMONCENTER/i, 'Pokémon Center'],
+  [/アニメイト|ANIMATE/i, 'Animate'], [/まんだらけ/, 'Mandarake'], [/ブックオフ|BOOKOFF/i, 'Book Off'], [/ダイソー|DAISO/i, 'Daiso'],
+  [/ニトリ|NITORI/i, 'Nitori'], [/オニツカタイガー|ONITSUKA/i, 'Onitsuka Tiger'], [/アシックス|ASICS/i, 'ASICS'],
+  [/ABCマート|ABC-?MART/i, 'ABC-Mart'], [/コストコ|COSTCO/i, 'Costco'], [/イオン|AEON/i, 'AEON'], [/パルコ|PARCO/i, 'PARCO'],
+  [/ルミネ|LUMINE/i, 'LUMINE'], [/アトレ/, 'atré'], [/資生堂|SHISEIDO/i, 'Shiseido'], [/任天堂|NINTENDO/i, 'Nintendo'],
+  [/キデイランド|KIDDYLAND/i, 'Kiddy Land'], [/東急|TOKYU/i, 'Tokyu'], [/小田急|ODAKYU/i, 'Odakyu'], [/京王|KEIO/i, 'Keio'],
+  [/コーナン/, 'Kohnan'], [/セブン-?イレブン/, '7-Eleven'], [/ローソン|LAWSON/i, 'Lawson'], [/ファミリーマート|FAMILYMART/i, 'FamilyMart'],
+];
+// Branch areas (…店). Tokyo first, plus places a Tokyo trip often reaches.
+const AREAS = {
+  新宿: 'Shinjuku', 渋谷: 'Shibuya', 池袋: 'Ikebukuro', 銀座: 'Ginza', 秋葉原: 'Akihabara', アキバ: 'Akihabara', 原宿: 'Harajuku',
+  表参道: 'Omotesando', 上野: 'Ueno', 浅草: 'Asakusa', 有楽町: 'Yurakucho', 東京: 'Tokyo', 品川: 'Shinagawa', 六本木: 'Roppongi',
+  中野: 'Nakano', 吉祥寺: 'Kichijoji', 舞浜: 'Maihama', 幕張: 'Makuhari', 新橋: 'Shimbashi', 日本橋: 'Nihonbashi', 丸の内: 'Marunouchi',
+  恵比寿: 'Ebisu', 代官山: 'Daikanyama', 下北沢: 'Shimokitazawa', 錦糸町: 'Kinshicho', 押上: 'Oshiage', 台場: 'Odaiba', 町田: 'Machida',
+  立川: 'Tachikawa', 横浜: 'Yokohama', 川崎: 'Kawasaki', 京都: 'Kyoto', 大阪: 'Osaka', 梅田: 'Umeda', 難波: 'Namba', なんば: 'Namba',
+  心斎橋: 'Shinsaibashi', 道頓堀: 'Dotonbori', 箱根: 'Hakone', 鎌倉: 'Kamakura', 成田: 'Narita', 羽田: 'Haneda', 赤坂: 'Akasaka',
+  神田: 'Kanda', 御徒町: 'Okachimachi', 目黒: 'Meguro', 自由が丘: 'Jiyugaoka', 二子玉川: 'Futako-Tamagawa', 大宮: 'Omiya',
+};
+const AREA_RE = new RegExp('(' + Object.keys(AREAS).join('|') + ')[^店\\s]{0,4}店');
+const NOT_STORE_RE = /(RECEIPT|領収|レシート|ありがとう|いらっしゃ|ご来店|毎度|お買上|TEL|FAX|WWW|HTTP|\.COM|\.JP|登録番号|INVOICE)/i;
+
+const KANA = {
+  あ: 'a', い: 'i', う: 'u', え: 'e', お: 'o', か: 'ka', き: 'ki', く: 'ku', け: 'ke', こ: 'ko', が: 'ga', ぎ: 'gi', ぐ: 'gu', げ: 'ge', ご: 'go',
+  さ: 'sa', し: 'shi', す: 'su', せ: 'se', そ: 'so', ざ: 'za', じ: 'ji', ず: 'zu', ぜ: 'ze', ぞ: 'zo', た: 'ta', ち: 'chi', つ: 'tsu', て: 'te', と: 'to',
+  だ: 'da', ぢ: 'ji', づ: 'zu', で: 'de', ど: 'do', な: 'na', に: 'ni', ぬ: 'nu', ね: 'ne', の: 'no', は: 'ha', ひ: 'hi', ふ: 'fu', へ: 'he', ほ: 'ho',
+  ば: 'ba', び: 'bi', ぶ: 'bu', べ: 'be', ぼ: 'bo', ぱ: 'pa', ぴ: 'pi', ぷ: 'pu', ぺ: 'pe', ぽ: 'po', ま: 'ma', み: 'mi', む: 'mu', め: 'me', も: 'mo',
+  や: 'ya', ゆ: 'yu', よ: 'yo', ら: 'ra', り: 'ri', る: 'ru', れ: 're', ろ: 'ro', わ: 'wa', を: 'o', ん: 'n', ゔ: 'vu',
+  ぁ: 'a', ぃ: 'i', ぅ: 'u', ぇ: 'e', ぉ: 'o', ゃ: 'ya', ゅ: 'yu', ょ: 'yo', ゎ: 'wa',
+};
+const SMALL_Y = { ゃ: 'a', ゅ: 'u', ょ: 'o' };
+const SMALL_V = { ぁ: 'a', ぃ: 'i', ぅ: 'u', ぇ: 'e', ぉ: 'o' };
+
+// Hiragana/katakana to Hepburn romaji. Returns '' if the text has kanji (those need a dictionary).
+export function toRomaji(input) {
+  const s = String(input).normalize('NFKC').replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+  if (/[\u4e00-\u9fff々]/.test(s)) return '';
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    const next = s[i + 1];
+    if (c === 'っ') { const r = KANA[next] || ''; out += r.startsWith('ch') ? 't' : r[0] || ''; continue; }
+    if (c === 'ー') continue;
+    if (c === '・') { out += ' '; continue; }
+    let r = KANA[c];
+    if (r === undefined) { out += c; continue; }
+    if (next in SMALL_Y && /i$/.test(r) && r.length > 1) {
+      const base = r.slice(0, -1);
+      r = /(sh|ch|j)$/.test(base) ? base + SMALL_Y[next] : base + 'y' + SMALL_Y[next];
+      i++;
+    } else if (next in SMALL_V && c !== 'っ') {
+      const base = r.replace(/[aiueo]$/, '') || 'w';
+      r = base + SMALL_V[next];
+      i++;
+    }
+    out += r;
+  }
+  return titleCase(out.replace(/\s+/g, ' ').trim());
+}
+const titleCase = (s) => s.toLowerCase().replace(/(^|[\s\-/&])([a-z])/g, (m, a, b) => a + b.toUpperCase());
+
+function findStore(lines) {
+  const top = lines.slice(0, 6);
+  const flatTop = top.join(' ').replace(/\s+/g, '');
+  const area = flatTop.match(AREA_RE);
+  const branch = area ? AREAS[area[1]] : '';
+  const chain = CHAINS.find(([re]) => re.test(flatTop));
+  if (chain) return chain[1] + (branch ? ' ' + branch : '');
+
+  const usable = top.filter((l) => !NOT_STORE_RE.test(l.replace(/\s+/g, '')) && !/\d{3,}|\d{1,2}:\d{2}|[年月日]\s*\d/.test(l) && /\p{L}{2,}/u.test(l));
+  // An English name line (common under the logo) beats a Japanese one.
+  const latin = usable.find((l) => (l.match(/[A-Za-z]/g) || []).length >= 4 && (l.match(/[A-Za-z]/g) || []).length / l.replace(/\s/g, '').length > 0.6);
+  let name = latin ? titleCase(latin) : usable[0] || '';
+  if (!name) return '';
+  // Drop the branch part ("渋谷店", "新宿東口店") and use its English name.
+  if (!latin) {
+    const words = name.split(/\s+/);
+    if (words.length > 1 && /店$/.test(words[words.length - 1])) words.pop();
+    name = words.join(' ');
+    name = toRomaji(name) || name;
+  }
+  return (name + (branch && !name.includes(branch) ? ' ' + branch : '')).slice(0, 60);
+}
+
+const ITEM_STOP_RE = /(小計|合計|総計|SUBTOTAL|TOTAL)/i;
+const NOT_ITEM_RE = /(点数|対象|消費税|内税|外税|税額|預|釣|ポイント|値引|割引|クーポン|TEL|FAX|登録番号|レジ|担当|No\.)/i;
+function findItems(lines) {
+  let start = lines.findIndex((l) => /(20\d{2})\s*[年/.\-]\s*\d{1,2}/.test(l));
+  const stop = lines.findIndex((l) => ITEM_STOP_RE.test(l.replace(/\s+/g, '')));
+  if (stop < 0) return [];
+  if (start < 0 || start >= stop) start = Math.min(1, stop);
+  const items = [];
+  for (const line of lines.slice(start + 1, stop)) {
+    const flat = line.replace(/\s+/g, '');
+    if (NOT_ITEM_RE.test(flat)) continue;
+    const nums = amounts(line);
+    if (!nums.length) continue;
+    const name = line.replace(/[¥￥\\Y]?\s*\d[\d,.\s]*[円]?\s*[※軽*]?\s*$/, '').replace(/^[\d\s*#]+/, '').replace(/[※]/g, '').trim();
+    if (!/\p{L}/u.test(name)) continue;
+    items.push({ name: name.slice(0, 60), price: nums[nums.length - 1] });
+    if (items.length >= 30) break;
+  }
+  return items;
+}
+
+function findPayment(text) {
+  const flat = text.replace(/\s+/g, '');
+  const m = flat.match(/[*X]{4,}[*X-]*(\d{4})(?!\d)/i);
+  const cardLast4 = m ? m[1] : '';
+  let payment = '';
+  if (/(交通系|SUICA|PASMO|ICOCA|電子マネー)/i.test(flat)) payment = 'ic';
+  else if (cardLast4 || /(クレジット|CREDIT|VISA|MASTER|JCB|AMEX|AMERICANEXPRESS|DINERS|銀聯|UNIONPAY)/i.test(flat)) payment = 'card';
+  else if (/(現金|お預り|お預かり|CASH)/i.test(flat)) payment = 'cash';
+  return { payment, cardLast4 };
 }
 
 // Pre-tax amount, given a tax-inclusive price and tax (or a rate to estimate tax).
