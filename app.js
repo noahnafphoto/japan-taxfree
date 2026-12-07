@@ -1,5 +1,6 @@
 import { db, uid } from './db.js';
 import { makeZip } from './zip.js';
+import { readReceipt, prepareReader, releaseReader, MIN_PRETAX } from './ocr.js';
 
 /* ---------- Constants ---------- */
 const STATUSES = ['Not registered', 'Registered', 'Refund pending', 'Refunded'];
@@ -25,6 +26,9 @@ const ICON = {
   camera: svg('<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>'),
   image: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>'),
   download: svg('<path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 19h14"/>'),
+  scan: svg('<path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2"/><path d="M8 9h8M8 12h8M8 15h5"/>'),
+  check: svg('<path d="M20 6 9 17l-5-5"/>'),
+  alert: svg('<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>'),
   external: svg('<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>'),
 };
 
@@ -278,6 +282,7 @@ async function renderForm(id, params) {
           <label class="btn primary">${ICON.camera} Take photo<input id="cam" type="file" accept="image/*" capture="environment" hidden></label>
           <label class="btn">${ICON.image} Library<input id="lib" type="file" accept="image/*" multiple hidden></label>
         </div>
+        <div id="ocrBox" aria-live="polite"></div>
       </div>
 
       <div class="card">
@@ -293,6 +298,7 @@ async function renderForm(id, params) {
         </label>
         <label class="field"><span>Tax amount in yen</span><input name="taxYen" inputmode="numeric" pattern="[0-9]*" value="${esc(p.taxYen)}" placeholder="0"></label>
         <p class="small muted" id="pretax"></p>
+        <div id="qual" aria-live="polite"></div>
         <label class="field"><span>Consumable (food, drink, cosmetics)?</span>
           ${seg('consumable', [['no', 'No'], ['yes', 'Yes, keep it unopened']], p.consumable ? 'yes' : 'no')}
         </label>
@@ -327,7 +333,8 @@ async function renderForm(id, params) {
     photosEl.querySelectorAll('img').forEach((i) => URL.revokeObjectURL(i.src));
     photosEl.innerHTML = photos.length ? photos.map((ph) => `
       <figure><img src="${URL.createObjectURL(ph.blob)}" alt="Receipt photo"><button type="button" data-del="${esc(ph.id)}" aria-label="Remove photo">×</button></figure>`).join('')
-      : '<p class="muted small" style="grid-column:1/-1;margin:0">No receipt photo yet.</p>';
+      : '<p class="muted small" style="grid-column:1/-1;margin:0">No receipt photo yet. Take one and the app reads the total for you.</p>';
+    if (ocrState === 'idle') ocrIdle(photos.length > 0);
     photosEl.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
       if (!confirm('Remove this photo?')) return;
       await db.del('photos', b.dataset.del);
@@ -345,21 +352,98 @@ async function renderForm(id, params) {
     }
   }
   async function addFiles(files) {
+    let lastBlob = null;
     for (const file of files) {
       const blob = await compressImage(file);
       const ph = { id: uid(), purchaseId: p.id, blob, type: 'image/jpeg', createdAt: Date.now() };
       await db.put('photos', ph);
       state.draft.photoIds.push(ph.id);
+      lastBlob = blob;
     }
     await syncPhotoCount();
     drawPhotos();
-    toast(files.length > 1 ? `${files.length} photos added` : 'Photo added');
+    // Read the receipt automatically when the amount hasn't been typed yet.
+    if (lastBlob && !numVal('priceYen')) runOcr(lastBlob);
+    else toast(files.length > 1 ? `${files.length} photos added` : 'Photo added');
+  }
+
+  /* Receipt reading (on device) */
+  const ocrBox = $('#ocrBox');
+  let ocrState = 'idle';
+  function ocrIdle(hasPhoto) {
+    ocrState = 'idle';
+    ocrBox.innerHTML = hasPhoto ? `<button type="button" class="btn small-btn" id="ocrBtn" style="margin-top:10px">${ICON.scan} Read total from receipt</button>` : '';
+    $('#ocrBtn')?.addEventListener('click', () => runOcr());
+  }
+  async function runOcr(blob) {
+    if (!blob) {
+      const photos = (await db.photosFor(p.id)).sort((a, b) => a.createdAt - b.createdAt);
+      blob = photos[photos.length - 1]?.blob;
+    }
+    if (!blob) return;
+    ocrState = 'busy';
+    ocrBox.innerHTML = `<div class="ocr-status"><span class="spinner" aria-hidden="true"></span><span id="ocrMsg">Reading receipt…</span></div>`;
+    try {
+      const r = await readReceipt(blob, (m) => {
+        const el = $('#ocrMsg');
+        if (!el) return;
+        if (m.status === 'recognizing text') el.textContent = `Reading receipt… ${Math.round((m.progress || 0) * 100)}%`;
+        else if (/load|initializ/.test(m.status)) el.textContent = 'Starting receipt reader…';
+      });
+      db.put('kv', true, 'ocrReady');
+      if (!document.body.contains(ocrBox)) return;
+      showOcr(r);
+    } catch (err) {
+      if (!document.body.contains(ocrBox)) return;
+      ocrState = 'result';
+      ocrBox.innerHTML = `<div class="ocr-result warn">${ICON.alert}<div>${esc(err.message || 'Could not read the receipt')} Type the amounts in instead.</div></div>`;
+    }
+  }
+  function showOcr(r) {
+    ocrState = 'result';
+    if (!r.found) {
+      ocrBox.innerHTML = `<div class="ocr-result warn">${ICON.alert}<div>Couldn't find a total on this receipt. Type it in, or retake the photo flat, close up and well lit.
+        <button type="button" class="btn small-btn" id="ocrRetry" style="margin-top:8px">Read again</button></div></div>`;
+      $('#ocrRetry').addEventListener('click', () => runOcr());
+      return;
+    }
+    const autoFill = !numVal('priceYen');
+    ocrBox.innerHTML = `
+      <div class="ocr-result">
+        <div style="flex:1;min-width:0">
+          <div class="row between"><strong>From the receipt</strong><span class="small muted">${r.confidence === 'high' ? 'Total and tax agree' : 'Check against the photo'}</span></div>
+          <div class="small" style="margin-top:4px">Total <b>${yen(r.total)}</b> · ${r.tax ? `Tax <b>${yen(r.tax)}</b>` : 'Tax not printed clearly (estimated)'}${r.date ? ` · ${esc(r.date)}` : ''}</div>
+          <div class="small" id="ocrVerdict" style="margin-top:6px;font-weight:600"></div>
+          <div class="btns two" style="margin-top:8px">
+            <button type="button" class="btn small-btn ${autoFill ? '' : 'primary'}" id="ocrUse">${autoFill ? 'Filled in ✓' : 'Use these'}</button>
+            <button type="button" class="btn small-btn" id="ocrRetry">Read again</button>
+          </div>
+        </div>
+      </div>`;
+    $('#ocrUse').addEventListener('click', () => { applyOcr(r); toast('Amounts filled in from the receipt'); });
+    $('#ocrRetry').addEventListener('click', () => runOcr());
+    if (autoFill) { applyOcr(r); toast('Amounts read from the receipt. Check them.'); }
+    updateQual();
+  }
+  function applyOcr(r) {
+    f('priceYen').value = r.total;
+    if (r.tax) {
+      const fit = ['10', '8'].find((rate) => Math.abs(r.tax - Math.floor((r.total * +rate) / (100 + +rate))) <= 2) || 'custom';
+      form.querySelector(`input[name=taxRate][value="${fit}"]`).checked = true;
+      f('taxYen').value = r.tax;
+      updateTax(false);
+    } else {
+      updateTax(true);
+    }
+    if (r.date && isNew && r.date >= '2026-01-01' && r.date <= '2027-12-31') f('date').value = r.date;
+    updateQual();
   }
   $('#cam').addEventListener('change', (e) => { addFiles([...e.target.files]); e.target.value = ''; });
   $('#lib').addEventListener('change', (e) => { addFiles([...e.target.files]); e.target.value = ''; });
   drawPhotos();
 
   // Tax auto-fill
+  function numVal(n) { return Number(String(f(n).value).replace(/\D/g, '')) || 0; }
   const rateVal = () => form.querySelector('input[name=taxRate]:checked')?.value || '10';
   function updateTax(fromPrice) {
     const price = Number(String(f('priceYen').value).replace(/\D/g, '')) || 0;
@@ -370,7 +454,38 @@ async function renderForm(id, params) {
     }
     const t = Number(String(f('taxYen').value).replace(/\D/g, '')) || 0;
     $('#pretax').textContent = price ? `Before tax: ${yen(price - t)} · Tax back ≈ ${yen(t)} (${usd(t)}), before any provider fee.` : '';
+    updateQual();
   }
+
+  // Tax-free minimum: ¥5,000 before tax, per store, per day (same-store same-day receipts add up).
+  function qualification() {
+    const price = numVal('priceYen');
+    if (!price) return null;
+    const mine = price - numVal('taxYen');
+    const key = f('store').value.trim().toLowerCase() + '|' + f('date').value;
+    const others = f('store').value.trim() ? state.purchases.filter((x) => x.id !== p.id && minKey(x) === key) : [];
+    const otherPre = others.reduce((s, x) => s + (Number(x.priceYen) || 0) - tax(x), 0);
+    return { mine, others: others.length, total: mine + otherPre };
+  }
+  function updateQual() {
+    const el = $('#qual');
+    const q = qualification();
+    const v = $('#ocrVerdict');
+    if (v) {
+      v.className = 'small ' + (q && q.total >= MIN_PRETAX ? 'verdict-ok' : 'verdict-bad');
+      v.textContent = !q ? '' : q.total >= MIN_PRETAX ? '✓ Qualifies for a tax refund' : `Below the ${yen(MIN_PRETAX)} minimum before tax: ${yen(MIN_PRETAX - q.total)} short`;
+    }
+    if (!q) { el.innerHTML = ''; return; }
+    if (q.mine >= MIN_PRETAX) {
+      el.innerHTML = `<div class="qual ok">${ICON.check}<div><b>Qualifies for a tax refund.</b> ${yen(q.mine)} before tax (minimum ${yen(MIN_PRETAX)}).</div></div>`;
+    } else if (q.total >= MIN_PRETAX) {
+      el.innerHTML = `<div class="qual ok">${ICON.check}<div><b>Qualifies together with your ${q.others} other receipt${q.others > 1 ? 's' : ''} from this store today:</b> ${yen(q.total)} before tax in total.</div></div>`;
+    } else {
+      el.innerHTML = `<div class="qual bad">${ICON.alert}<div><b>Below the tax-free minimum.</b> ${yen(q.total)} before tax${q.others ? ' including your other receipts from this store today' : ''}; the minimum is ${yen(MIN_PRETAX)}. Spend <b>${yen(MIN_PRETAX - q.total)}</b> more before tax at this store today to qualify.</div></div>`;
+    }
+  }
+  f('store').addEventListener('input', updateQual);
+  f('date').addEventListener('change', updateQual);
   f('priceYen').addEventListener('input', () => updateTax(true));
   form.querySelectorAll('input[name=taxRate]').forEach((r) => r.addEventListener('change', () => updateTax(true)));
   f('taxYen').addEventListener('input', () => {
@@ -420,9 +535,10 @@ async function renderForm(id, params) {
       notes: notes.text,
       photoCount: (await db.photosFor(p.id)).length,
     });
+    const q = qualification();
     await savePurchase(p);
     state.draft.saved = true;
-    toast(notes.changed ? 'Saved. Long numbers in notes were masked.' : 'Saved');
+    toast(q && q.total < MIN_PRETAX ? `Saved. Under the ${yen(MIN_PRETAX)} minimum at this store today.` : notes.changed ? 'Saved. Long numbers in notes were masked.' : 'Saved');
     location.hash = '#/list';
   });
 
@@ -778,6 +894,12 @@ function renderMore() {
     ${standalone ? '' : `<div class="card"><h2>Install on iPhone</h2><p class="small">In Safari, tap <b>Share</b> → <b>Add to Home Screen</b>. Then open it from the home screen. Your data lives in that installed app.</p></div>`}
 
     <div class="card">
+      <h2>Receipt reader</h2>
+      <p class="small muted" id="ocrInfo">Reads the total and tax from receipt photos, on this phone only. Nothing is uploaded.</p>
+      <button class="btn" id="ocrPrep">${ICON.download} Download for offline use (about 6 MB)</button>
+    </div>
+
+    <div class="card">
       <h2>Storage</h2>
       <p class="small muted" id="storeInfo">Everything is stored only on this device. No account, no server.</p>
       <div class="btns">
@@ -845,6 +967,25 @@ function renderMore() {
     const persisted = await navigator.storage.persisted?.();
     $('#storeInfo').textContent = `Everything is stored only on this device (${(usage / 1048576).toFixed(1)} MB used). No account, no server.${persisted ? ' Protected from automatic clean-up.' : ''}`;
   })();
+  const ocrInfo = (ready) => {
+    if (!ready) return;
+    $('#ocrInfo').textContent = 'Ready offline. Reads the total and tax from receipt photos, on this phone only. Nothing is uploaded.';
+    $('#ocrPrep').hidden = true;
+  };
+  db.get('kv', 'ocrReady').then(ocrInfo);
+  $('#ocrPrep').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true; btn.textContent = 'Downloading…';
+    try {
+      await prepareReader();
+      await db.put('kv', true, 'ocrReady');
+      ocrInfo(true);
+      toast('Receipt reader ready offline');
+    } catch (err) {
+      toast(err.message || 'Download failed. Try again on Wi-Fi.');
+      btn.disabled = false; btn.innerHTML = `${ICON.download} Download for offline use (about 6 MB)`;
+    }
+  });
   $('#persist').addEventListener('click', async () => {
     const ok = await navigator.storage?.persist?.();
     toast(ok ? 'Storage protected' : 'Browser decides. Installing to the home screen helps.');
@@ -884,6 +1025,17 @@ async function boot() {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
   navigator.storage?.persist?.().catch(() => {});
+  // Fetch the receipt reader once in the background so it works offline in Japan.
+  if (navigator.onLine && !(await db.get('kv', 'ocrReady'))) {
+    setTimeout(async () => {
+      if (state.draft) return; // don't compete with an open form; it loads on demand there
+      try {
+        await prepareReader();
+        await db.put('kv', true, 'ocrReady');
+        if (!state.draft) await releaseReader();
+      } catch { /* try again next launch */ }
+    }, 4000);
+  }
 }
 
 boot().catch((err) => {

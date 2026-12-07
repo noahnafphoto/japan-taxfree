@@ -1,5 +1,7 @@
 // Offline app shell. Bump VERSION whenever any shell file changes.
-const VERSION = 'taxfree-v2';
+const VERSION = 'taxfree-v3';
+// Receipt reader files (~6 MB) are cached on first use, in their own cache that survives app updates.
+const OCR_CACHE = 'taxfree-ocr-v1';
 const SHELL = [
   './',
   './index.html',
@@ -7,6 +9,7 @@ const SHELL = [
   './app.js',
   './db.js',
   './zip.js',
+  './ocr.js',
   './vendor/jsQR.js',
   './manifest.webmanifest',
   './icons/apple-touch-icon.png',
@@ -27,7 +30,7 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k !== VERSION && k !== OCR_CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -35,6 +38,15 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+  if (new URL(req.url).pathname.includes('/vendor/ocr/')) {
+    e.respondWith(
+      caches.open(OCR_CACHE).then((c) => c.match(req, { ignoreSearch: true }).then((hit) => hit || fetch(req).then((res) => {
+        if (res.ok) c.put(req, res.clone());
+        return res;
+      })))
+    );
+    return;
+  }
   e.respondWith(
     caches.match(req, { ignoreSearch: true }).then((hit) => {
       if (hit) return hit;

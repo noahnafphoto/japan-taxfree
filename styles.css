@@ -202,3 +202,20 @@ details summary { cursor: pointer; min-height: 44px; display: flex; align-items:
   #print-area th, #print-area td { border: 1px solid #999; padding: 4px 6px; text-align: left; vertical-align: top; }
   #print-area .num { text-align: right; }
 }
+
+/* Receipt reading + tax-free minimum */
+.ocr-status { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 12px; border-radius: 12px; background: var(--bg); color: var(--muted); font-size: 15px; }
+.spinner { width: 20px; height: 20px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--red); animation: spin .8s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.ocr-result, .qual { display: flex; gap: 10px; align-items: flex-start; margin-top: 10px; padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); font-size: 15px; }
+.ocr-result > .i, .qual > .i { width: 22px; height: 22px; flex: none; margin-top: 1px; }
+.qual { margin: 0 0 14px; }
+.qual.ok { background: #e3f4ea; border-color: #b6e0c5; color: #1d5a37; }
+.qual.bad, .ocr-result.warn { background: #fff4e0; border-color: #f2d199; color: #6b4300; }
+@media (prefers-color-scheme: dark) {
+  .qual.ok { background: #1a3325; border-color: #2c5a3e; color: #9be0b5; }
+  .qual.bad, .ocr-result.warn { background: #3a2e17; border-color: #6b5426; color: #ffd38a; }
+}
+.verdict-ok { color: var(--ok); }
+.verdict-bad { color: var(--warn-ink); }
+@media (prefers-color-scheme: dark) { .verdict-ok { color: #8fe0ad; } }

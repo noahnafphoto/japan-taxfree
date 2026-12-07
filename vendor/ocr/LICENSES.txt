@@ -1,0 +1,3 @@
+tesseract.min.js, worker.min.js: tesseract.js 5.1.1 (Apache-2.0) https://github.com/naptha/tesseract.js
+tesseract-core-*.wasm.js: tesseract.js-core 5.1.1 (Apache-2.0) https://github.com/naptha/tesseract.js-core
+jpn.traineddata.gz: Tesseract tessdata_best (int) Japanese model (Apache-2.0) via @tesseract.js-data/jpn 1.0.0
