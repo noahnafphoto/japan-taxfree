@@ -3,22 +3,23 @@ import { makeZip } from './zip.js';
 import { readReceipt, prepareReader, releaseReader, MIN_PRETAX } from './ocr.js';
 
 /* ---------- Constants ---------- */
-const APP_VERSION = '7';
+const APP_VERSION = '8';
 const STATUSES = ['Not registered', 'Registered', 'Refund pending', 'Refunded'];
 const VJW_URL = 'https://www.vjw.digital.go.jp/';
 const TRIP = { start: '2026-12-23', end: '2026-12-28' };
 const DEFAULT_SETTINGS = { usdRate: 155, passportLast4: '', airport: 'HND', departure: '2026-12-28' };
 
 const CHECKLIST = [
-  ['registered', 'Every purchase is registered with its refund provider, with a refund destination (card or account) set.'],
-  ['passport', 'Passport in hand: the same one you showed at the shops.'],
-  ['goods', 'Tax-free goods in carry-on or easy to reach. Customs may ask to see them, so do customs before you check bags.'],
-  ['consumables', 'Food, drinks and cosmetics are unopened. Anything used in Japan is not refunded.'],
-  ['wifi', 'On airport Wi-Fi: open Visit Japan Web → Refund Procedure and check each purchase record.'],
-  ['customs', 'If a record shows "Not Completed", go to the customs inspection area before security, with the goods.'],
-  ['kiosk', 'If Visit Japan Web does not work for you, use a Tax Refund Kiosk instead.'],
-  ['export', 'Exported the ZIP backup (receipts + CSV).'],
-  ['time', 'Allowed extra time: queues at customs and kiosks can be long.'],
+  ['registered', 'Every purchase registered with its refund company'],
+  ['passport', 'Passport in hand'],
+  ['goods', 'Tax-free goods in carry-on (do customs before bag drop)'],
+  ['consumables', 'Food, drink, cosmetics unopened'],
+  ['wifi', 'Wi-Fi "Customs_WiFi_For_TaxRefund", password jcustoms'],
+  ['vjw', 'Visit Japan Web → Refund Procedure → refresh → Confirm'],
+  ['customs', '"Not Completed"? Go to customs before security, with the goods'],
+  ['kiosk', 'Long queue? Kiosks are also airside, near the gates'],
+  ['export', 'Receipts exported (ZIP)'],
+  ['time', 'Extra time for queues'],
 ];
 
 /* ---------- Icons (inline SVG, inherit text colour) ---------- */
@@ -162,7 +163,7 @@ function providers() {
   return [...set].sort();
 }
 
-async function compressImage(file, max = 1800, quality = 0.82) {
+async function compressImage(file, max = 2400, quality = 0.85) {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise((res, rej) => {
@@ -246,29 +247,25 @@ function renderList() {
 
   view.innerHTML = `
     <div class="kpis" style="margin-bottom:12px">
-      <div class="kpi"><div class="v">${yen(pend.reduce((s, p) => s + tax(p), 0))}</div><div class="l">Tax still to come back</div></div>
-      <div class="kpi"><div class="v">${state.purchases.length}</div><div class="l">Purchases · ${notReg} not registered</div></div>
+      <div class="kpi"><div class="v">${yen(pend.reduce((s, p) => s + tax(p), 0))}</div><div class="l">Tax to come back</div></div>
+      <div class="kpi"><div class="v">${state.purchases.length}</div><div class="l">${notReg ? `<span class="pill-warn">${notReg} not registered</span>` : 'Purchases'}</div></div>
     </div>
-    <div class="filters" role="group" aria-label="Filter by status">
+    ${state.purchases.length ? `<div class="filters" role="group" aria-label="Filter by status">
       ${['all', ...STATUSES].map((s) => `<button data-f="${esc(s)}" class="${state.filter === s ? 'on' : ''}">${s === 'all' ? 'All' : esc(s)}</button>`).join('')}
-    </div>
+    </div>` : ''}
     ${list.length ? list.map((p) => `
       <a class="card purchase" href="#/edit/${esc(p.id)}">
         <div class="top"><span class="store">${esc(p.store || 'Unnamed store')}</span><span class="amt">${yen(p.priceYen)}</span></div>
-        <div class="sub">${esc(p.item || '—')} · ${esc(p.date || '')}${p.city ? ' · ' + esc(p.city) : ''}</div>
+        <div class="sub">${esc(p.date || '')}${p.item ? ' · ' + esc(p.item) : ''}</div>
         <div class="meta">
           <span class="pill ${statusClass(p.status)}">${esc(p.status)}</span>
-          <span class="pill">${esc(p.provider || 'No provider')}</span>
-          <span class="pill">Tax ${yen(p.taxYen)}</span>
-          ${p.consumable ? '<span class="pill">Consumable</span>' : ''}
-          ${(p.photoCount || 0) ? `<span class="pill">${p.photoCount} photo${p.photoCount > 1 ? 's' : ''}</span>` : '<span class="pill pill-bad">No receipt photo</span>'}
-          ${under.has(minKey(p)) ? '<span class="pill pill-warn">Under ¥5,000 pre-tax at this store today</span>' : ''}
+          ${p.photoCount ? '' : '<span class="pill pill-bad">No receipt</span>'}
+          ${under.has(minKey(p)) ? '<span class="pill pill-warn">Under ¥5,000</span>' : ''}
         </div>
       </a>`).join('') : `
       <div class="empty">
         <p>No purchases${state.filter === 'all' ? ' yet' : ' with this status'}.</p>
-        ${state.filter === 'all' ? `<p class="small">Tap <b>＋</b> after each tax-free purchase: scan the receipt and the store's refund QR code, check, save.</p>
-        <div class="btns"><a class="btn primary" href="#/new">${ICON.plus} Add a purchase</a></div>` : ''}
+        ${state.filter === 'all' ? `<a class="btn primary" href="#/new">${ICON.plus} Add a purchase</a>` : ''}
       </div>`}
   `;
   view.querySelectorAll('[data-f]').forEach((b) => b.addEventListener('click', () => { state.filter = b.dataset.f; renderList(); }));
@@ -302,55 +299,50 @@ async function renderForm(id, params) {
 
   view.innerHTML = `
     <form id="pform" autocomplete="off" novalidate>
-      ${isNew ? `<div class="card">
-        <h2 class="step"><span class="ghost">${ICON.qr}</span> At the till</h2>
-        <p class="small muted" style="margin-top:0">Show your Visit Japan Web tax-free QR code instead of your passport, if the shop accepts it. Open it live: screenshots aren't accepted.${navigator.onLine ? '' : ' <b>Offline now:</b> show your passport.'}</p>
-        <button type="button" class="btn small-btn" id="tillQr">${ICON.external} Open my tax-free QR code</button>
-      </div>` : ''}
+      ${isNew ? `<button type="button" class="btn small-btn" id="tillQr" style="margin-bottom:12px">${ICON.qr} Show my tax-free QR</button>` : ''}
 
       <div class="card">
         <h2 class="step"><span>1</span> Receipt</h2>
         <div class="photos" id="photos"></div>
-        <div class="btns">
-          <label class="btn primary">${ICON.camera} Scan receipt<input id="cam" type="file" accept="image/*" capture="environment" hidden></label>
-          <label class="btn small-btn">${ICON.image} Choose from library<input id="lib" type="file" accept="image/*" multiple hidden></label>
-        </div>
+        <label class="btn primary">${ICON.camera} Scan receipt<input id="cam" type="file" accept="image/*" capture="environment" hidden></label>
+        <label class="linkbtn">Choose from library<input id="lib" type="file" accept="image/*" multiple hidden></label>
         <div id="ocrBox" aria-live="polite"></div>
         <div id="qual" aria-live="polite"></div>
       </div>
 
       <div class="card">
-        <h2 class="step"><span>2</span> Refund registration QR</h2>
-        <p class="small muted" style="margin-top:0">The shop gives you this QR code, often printed on the receipt. It links to the refund company's page, where you register the card your refund is paid to. If it's on the receipt photo, the app finds it for you.</p>
-        <button type="button" class="btn primary" id="qrScan">${ICON.qr} Scan QR code</button>
+        <h2 class="step"><span>2</span> Refund QR <small class="muted">if given</small></h2>
         <div id="qrDone"></div>
-        <label class="field" style="margin-top:14px"><span>Refund provider</span>
-          <input name="provider" list="provlist" value="${esc(p.provider)}" placeholder="Filled in from the QR code">
-          <datalist id="provlist">${providers().map((v) => `<option value="${esc(v)}">`).join('')}</datalist>
-        </label>
-        <label class="field" style="margin-bottom:0"><span>Registration link</span><input name="providerUrl" type="url" inputmode="url" value="${esc(p.providerUrl)}" placeholder="https://…"></label>
+        <button type="button" class="btn primary" id="qrScan">${ICON.qr} Scan refund QR</button>
       </div>
 
       <div class="card">
-        <h2 class="step"><span>3</span> Check details</h2>
-        <label class="field"><span>Store</span><input name="store" value="${esc(p.store)}" placeholder="e.g. Bic Camera Yurakucho" required></label>
+        <h2 class="step"><span>3</span> Details</h2>
+        <label class="field"><span>Store</span><input name="store" value="${esc(p.store)}" placeholder="Store name" required></label>
         <div class="grid2">
+          <label class="field"><span>Price incl. tax (¥)</span><input name="priceYen" inputmode="numeric" pattern="[0-9]*" value="${esc(p.priceYen)}" placeholder="0"></label>
           <label class="field"><span>Date</span><input type="date" name="date" value="${esc(p.date)}"></label>
-          <label class="field"><span>City</span><input name="city" value="${esc(p.city)}"></label>
         </div>
-        <label class="field"><span>Item</span><input name="item" value="${esc(p.item)}" placeholder="What you bought"></label>
-        <label class="field"><span>Price in yen (including tax)</span><input name="priceYen" inputmode="numeric" pattern="[0-9]*" value="${esc(p.priceYen)}" placeholder="0"></label>
-        <label class="field"><span>Tax rate (fills in the tax amount)</span>
-          ${seg('taxRate', [['10', '10% standard'], ['8', '8% food & drink'], ['custom', 'Type it']], p.taxRate || '10')}
-        </label>
-        <label class="field"><span>Tax amount in yen</span><input name="taxYen" inputmode="numeric" pattern="[0-9]*" value="${esc(p.taxYen)}" placeholder="0"></label>
-        <p class="small muted" id="pretax"></p>
-        <label class="field"><span>Consumable (food, drink, cosmetics)?</span>
-          ${seg('consumable', [['no', 'No'], ['yes', 'Yes, keep it unopened']], p.consumable ? 'yes' : 'no')}
-        </label>
-        <label class="field"><span>Status</span>${seg('status', STATUSES.map((s) => [s, s]), p.status)}</label>
-        <label class="field"><span>Refund card: last 4 digits only</span><input name="cardLast4" inputmode="numeric" pattern="[0-9]*" value="${esc(p.cardLast4)}" placeholder="1234"></label>
-        <label class="field" style="margin-bottom:0"><span>Notes</span><textarea name="notes" placeholder="Receipt no., which bag it's in, etc.">${esc(p.notes)}</textarea></label>
+        <label class="field" style="margin-bottom:0"><span>Item</span><input name="item" value="${esc(p.item)}" placeholder="What you bought"></label>
+        <details class="more">
+          <summary>More</summary>
+          <label class="field"><span>Tax (¥)</span><input name="taxYen" inputmode="numeric" pattern="[0-9]*" value="${esc(p.taxYen)}" placeholder="0"></label>
+          <label class="field"><span>Tax rate</span>
+            ${seg('taxRate', [['10', '10%'], ['8', '8% food'], ['custom', 'Typed']], p.taxRate || '10')}
+          </label>
+          <label class="field"><span>Food, drink or cosmetics?</span>
+            ${seg('consumable', [['no', 'No'], ['yes', 'Yes (keep unopened)']], p.consumable ? 'yes' : 'no')}
+          </label>
+          <label class="field"><span>Status</span>${seg('status', STATUSES.map((s) => [s, s]), p.status)}</label>
+          <label class="field"><span>Refund company</span>
+            <input name="provider" list="provlist" value="${esc(p.provider)}" placeholder="From the refund QR">
+            <datalist id="provlist">${providers().map((v) => `<option value="${esc(v)}">`).join('')}</datalist>
+          </label>
+          <label class="field"><span>Registration link</span><input name="providerUrl" type="url" inputmode="url" value="${esc(p.providerUrl)}" placeholder="https://…"></label>
+          <label class="field"><span>Refund card, last 4 digits</span><input name="cardLast4" inputmode="numeric" pattern="[0-9]*" value="${esc(p.cardLast4)}" placeholder="1234"></label>
+          <label class="field"><span>City</span><input name="city" value="${esc(p.city)}"></label>
+          <label class="field" style="margin-bottom:0"><span>Notes</span><textarea name="notes">${esc(p.notes)}</textarea></label>
+        </details>
       </div>
 
       <div class="btns">
@@ -369,8 +361,10 @@ async function renderForm(id, params) {
     const photos = await db.photosFor(p.id);
     photosEl.querySelectorAll('img').forEach((i) => URL.revokeObjectURL(i.src));
     photosEl.innerHTML = photos.length ? photos.map((ph) => `
-      <figure><img src="${URL.createObjectURL(ph.blob)}" alt="Receipt photo"><button type="button" data-del="${esc(ph.id)}" aria-label="Remove photo">×</button></figure>`).join('')
-      : '<p class="muted small" style="grid-column:1/-1;margin:0">Scan the receipt: the total, tax and date fill in for you.</p>';
+      <figure><img src="${URL.createObjectURL(ph.blob)}" alt="Receipt photo" data-view="${esc(ph.id)}"><button type="button" data-del="${esc(ph.id)}" aria-label="Remove photo">×</button></figure>`).join('')
+      : '';
+    photosEl.hidden = !photos.length;
+    photosEl.querySelectorAll('[data-view]').forEach((img) => img.addEventListener('click', () => openViewer(photos.find((ph) => ph.id === img.dataset.view).blob)));
     if (ocrState === 'idle') ocrIdle(photos.length > 0);
     photosEl.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
       if (!confirm('Remove this photo?')) return;
@@ -410,7 +404,6 @@ async function renderForm(id, params) {
         if (guess) f('provider').value = guess;
         drawQr();
         haptic();
-        toast('Refund QR code found on the receipt');
       });
     }
   }
@@ -420,7 +413,7 @@ async function renderForm(id, params) {
   let ocrState = 'idle';
   function ocrIdle(hasPhoto) {
     ocrState = 'idle';
-    ocrBox.innerHTML = hasPhoto ? `<button type="button" class="btn small-btn" id="ocrBtn" style="margin-top:10px">${ICON.scan} Read total from receipt</button>` : '';
+    ocrBox.innerHTML = hasPhoto ? `<button type="button" class="linkbtn" id="ocrBtn">Read the receipt again</button>` : '';
     $('#ocrBtn')?.addEventListener('click', () => runOcr());
   }
   async function runOcr(blob) {
@@ -432,7 +425,7 @@ async function renderForm(id, params) {
     ocrState = 'busy';
     ocrBox.innerHTML = `
       <div class="ocr-status" role="progressbar" aria-label="Reading receipt" aria-valuemin="0" aria-valuemax="100">
-        <div class="row between"><span id="ocrMsg">Reading receipt…</span><span id="ocrPct" class="muted"></span></div>
+        <div class="row between small"><span id="ocrMsg">Reading receipt…</span><span id="ocrPct" class="muted"></span></div>
         <div class="bar"><div class="fill busy" id="ocrFill"></div></div>
       </div>`;
     // One bar across all steps. If the reader is already loaded, reading fills the whole bar.
@@ -462,29 +455,20 @@ async function renderForm(id, params) {
     } catch (err) {
       if (!document.body.contains(ocrBox)) return;
       ocrState = 'result';
-      ocrBox.innerHTML = `<div class="ocr-result warn">${ICON.alert}<div>${esc(err.message || 'Could not read the receipt')} Type the amounts in instead.</div></div>`;
+      ocrBox.innerHTML = `<div class="line warn">${ICON.alert}<span>Couldn't read it. Type the price below.</span></div>`;
     }
   }
   function showOcr(r) {
     ocrState = 'result';
     if (!r.found) {
-      ocrBox.innerHTML = `<div class="ocr-result warn">${ICON.alert}<div>Couldn't find a total on this receipt. Type it in, or retake the photo flat, close up and well lit.
-        <button type="button" class="btn small-btn" id="ocrRetry" style="margin-top:8px">Read again</button></div></div>`;
-      $('#ocrRetry').addEventListener('click', () => runOcr());
+      ocrBox.innerHTML = `<div class="line warn">${ICON.alert}<span>No total found. Retake it flat and close, or type it.</span></div>`;
       return;
     }
     applyOcr(r);
     ocrBox.innerHTML = `
-      <div class="ocr-result">
-        <div style="flex:1;min-width:0">
-          <div class="row between"><strong>Read from the receipt</strong><span class="small muted">${r.confidence === 'high' ? 'Total and tax agree' : 'Check against the photo'}</span></div>
-          <div class="small" style="margin-top:4px">Total <b>${yen(r.total)}</b> · ${r.tax ? `Tax <b>${yen(r.tax)}</b>` : 'Tax estimated at the rate below'}${r.date ? ` · ${esc(r.date)}` : ''}</div>
-          <div class="small muted" style="margin-top:4px">Filled in below. Fix anything that doesn't match the photo.</div>
-          <button type="button" class="btn small-btn" id="ocrRetry" style="margin-top:8px">Read again</button>
-        </div>
-      </div>`;
+      <div class="line">${ICON.check}<span>Read ${yen(r.total)}${r.date ? ' · ' + esc(r.date.slice(5).replace('-', '/')) : ''}${r.confidence === 'high' ? '' : ' · <b>check it</b>'}</span>
+        <button type="button" class="linkbtn" id="ocrRetry">Again</button></div>`;
     $('#ocrRetry').addEventListener('click', () => runOcr());
-    toast('Filled in from the receipt');
   }
   function applyOcr(r) {
     f('priceYen').value = r.total;
@@ -507,11 +491,11 @@ async function renderForm(id, params) {
   function drawQr() {
     const url = f('providerUrl').value.trim();
     const ok = isHttpUrl(url);
-    $('#qrScan').className = 'btn ' + (ok ? '' : 'primary');
-    $('#qrScan').innerHTML = `${ICON.qr} ${ok ? 'Scan again' : 'Scan QR code'}`;
+    $('#qrScan').className = ok ? 'linkbtn' : 'btn primary';
+    $('#qrScan').innerHTML = ok ? 'Scan again' : `${ICON.qr} Scan refund QR`;
     $('#qrDone').innerHTML = ok ? `
-      <div class="qual ok" style="margin:10px 0 0">${ICON.check}<div style="flex:1;min-width:0"><b>Saved to this purchase.</b> Register with ${esc(f('provider').value.trim() || 'the provider')} before you fly.
-        <button type="button" class="btn small-btn" id="openProv" style="margin-top:8px">${ICON.external} Open link to register</button></div></div>` : '';
+      <div class="line">${ICON.check}<span>${esc(f('provider').value.trim() || 'Saved')}</span>
+        <button type="button" class="btn small-btn" id="openProv">${ICON.external} Register</button></div>` : '';
     $('#openProv')?.addEventListener('click', () => openExternal(f('providerUrl').value.trim()));
   }
   $('#qrScan').addEventListener('click', async () => {
@@ -522,14 +506,13 @@ async function renderForm(id, params) {
     const guess = guessProvider(data);
     if (guess) f('provider').value = guess;
     drawQr();
-    toast('Refund QR code saved');
   });
   f('providerUrl').addEventListener('input', drawQr);
   f('provider').addEventListener('input', drawQr);
   drawQr();
 
   $('#tillQr')?.addEventListener('click', () => {
-    if (!navigator.onLine) { toast('Needs internet. Show your passport instead.'); return; }
+    if (!navigator.onLine) { toast('Offline. Show your passport.'); return; }
     openExternal(VJW_URL);
   });
 
@@ -544,7 +527,7 @@ async function renderForm(id, params) {
       f('taxYen').value = price ? Math.floor((price * r) / (100 + r)) : '';
     }
     const t = Number(String(f('taxYen').value).replace(/\D/g, '')) || 0;
-    $('#pretax').textContent = price ? `Before tax: ${yen(price - t)} · Tax back ≈ ${yen(t)} (${usd(t)}), before any provider fee.` : '';
+    void t;
     updateQual();
   }
 
@@ -563,11 +546,11 @@ async function renderForm(id, params) {
     const q = qualification();
     if (!q) { el.innerHTML = ''; return; }
     if (q.mine >= MIN_PRETAX) {
-      el.innerHTML = `<div class="qual ok">${ICON.check}<div><b>Qualifies for a tax refund.</b> ${yen(q.mine)} before tax (minimum ${yen(MIN_PRETAX)}).</div></div>`;
+      el.innerHTML = `<div class="line ok">${ICON.check}<span>Qualifies · ${yen(q.mine)} before tax</span></div>`;
     } else if (q.total >= MIN_PRETAX) {
-      el.innerHTML = `<div class="qual ok">${ICON.check}<div><b>Qualifies together with your ${q.others} other receipt${q.others > 1 ? 's' : ''} from this store today:</b> ${yen(q.total)} before tax in total.</div></div>`;
+      el.innerHTML = `<div class="line ok">${ICON.check}<span>Qualifies with your other receipt${q.others > 1 ? 's' : ''} here today</span></div>`;
     } else {
-      el.innerHTML = `<div class="qual bad">${ICON.alert}<div><b>Below the tax-free minimum.</b> ${yen(q.total)} before tax${q.others ? ' including your other receipts from this store today' : ''}; the minimum is ${yen(MIN_PRETAX)}. Spend <b>${yen(MIN_PRETAX - q.total)}</b> more before tax at this store today to qualify.</div></div>`;
+      el.innerHTML = `<div class="line bad">${ICON.alert}<span>Under ${yen(MIN_PRETAX)} before tax · ${yen(MIN_PRETAX - q.total)} short</span></div>`;
     }
   }
   f('store').addEventListener('input', updateQual);
@@ -635,6 +618,22 @@ async function renderForm(id, params) {
     state.draft = null;
     if (d && d.isNew && !d.saved) for (const pid of d.photoIds) await db.del('photos', pid);
   };
+}
+
+/* ---------- Receipt viewer ---------- */
+// Full-screen photo; tap to zoom in, scroll around, tap again to fit.
+function openViewer(blob) {
+  const url = URL.createObjectURL(blob);
+  const v = document.createElement('div');
+  v.className = 'viewer';
+  v.setAttribute('role', 'dialog');
+  v.setAttribute('aria-label', 'Receipt photo');
+  v.innerHTML = `<div class="viewer-img"><img src="${url}" alt="Receipt photo"></div><button type="button" class="btn">Done</button>`;
+  document.body.appendChild(v);
+  const close = () => { URL.revokeObjectURL(url); v.remove(); window.removeEventListener('hashchange', close); };
+  v.querySelector('img').addEventListener('click', (e) => e.currentTarget.classList.toggle('zoomed'));
+  v.querySelector('button').addEventListener('click', close);
+  window.addEventListener('hashchange', close);
 }
 
 /* ---------- QR scanner (full-screen sheet over the purchase form) ---------- */
@@ -766,27 +765,24 @@ function renderAirport() {
   const groupNames = Object.keys(groups).sort();
 
   const done = CHECKLIST.filter(([k]) => state.checklist[k]).length;
-  const airportName = { HND: 'Haneda (HND)', NRT: 'Narita (NRT)' }[state.settings.airport] || state.settings.airport;
+
+  const warnings = [
+    notReg.length && `<b>${notReg.length} not registered</b> with a refund company`,
+    consumables.length && `${consumables.length} consumable${consumables.length > 1 ? 's' : ''}: keep unopened`,
+    noPhoto.length && `${noPhoto.length} without a receipt photo`,
+  ].filter(Boolean);
 
   view.innerHTML = `
     <div class="card">
-      <div class="muted small">Tax expected back (${pend.length} pending)</div>
+      <div class="muted small">Tax to come back · ${pend.length} pending</div>
       <div class="big">${yen(totalPending)}</div>
-      <div class="muted">≈ ${usd(totalPending)} at ¥${esc(state.settings.usdRate)}/USD · before provider fees</div>
-      ${refunded ? `<div class="small" style="margin-top:6px;color:var(--ok)">Already refunded: ${yen(refunded)} (${usd(refunded)})</div>` : ''}
-      <div class="small muted" style="margin-top:6px">Departing ${esc(airportName)} on ${esc(state.settings.departure)}${state.settings.passportLast4 ? ` · passport ••••${esc(state.settings.passportLast4)}` : ''}</div>
+      <div class="muted small">≈ ${usd(totalPending)}${refunded ? ` · ${yen(refunded)} already refunded` : ''}</div>
     </div>
 
-    <div class="btns" style="margin-bottom:12px">
-      <button class="btn primary" id="vjw" ${online ? '' : 'disabled'}>${online ? ICON.external + ' Open Visit Japan Web' : 'Offline: connect to airport Wi-Fi to open Visit Japan Web'}</button>
-    </div>
-    <p class="small muted" style="margin-top:-4px">In Visit Japan Web, log in and choose <b>Refund Procedure</b>. It confirms your export with customs; it does not pay the refund itself. Each refund provider pays to the destination you registered with them.</p>
+    <button class="btn primary" id="vjw" style="margin-bottom:12px" ${online ? '' : 'disabled'}>${online ? ICON.external + ' Open Visit Japan Web' : 'Offline: connect to airport Wi-Fi'}</button>
 
-    ${notReg.length ? `<div class="card danger-note"><strong>${notReg.length} purchase${notReg.length > 1 ? 's' : ''} not registered with a refund provider.</strong> Open each provider link below and register before you leave.</div>` : ''}
-    ${consumables.length ? `<div class="card warn">${consumables.length} consumable item${consumables.length > 1 ? 's' : ''}: keep unopened. Anything used in Japan is not refunded.</div>` : ''}
-    ${noPhoto.length ? `<div class="card warn">${noPhoto.length} pending purchase${noPhoto.length > 1 ? 's have' : ' has'} no receipt photo.</div>` : ''}
+    ${warnings.length ? `<div class="card warn small">${warnings.map((w) => `<div class="line" style="margin:0">${ICON.alert}<span>${w}</span></div>`).join('')}</div>` : ''}
 
-    <h2 style="font-size:18px">Pending refunds by provider</h2>
     ${groupNames.length ? groupNames.map((g) => {
       const items = groups[g];
       const sum = items.reduce((s, p) => s + tax(p), 0);
@@ -794,12 +790,10 @@ function renderAirport() {
       return `
       <details class="card" open>
         <summary><span style="flex:1">${esc(g)} · ${items.length}</span><span>${yen(sum)}</span></summary>
-        ${link ? `<button class="btn" data-link="${esc(link)}" style="margin:6px 0 10px">${ICON.external} Open ${esc(g)} link</button>` : ''}
+        ${link ? `<button class="btn small-btn" data-link="${esc(link)}" style="margin:4px 0 8px">${ICON.external} Register with ${esc(g)}</button>` : ''}
         ${items.map((p) => `
           <div style="border-top:1px solid var(--line);padding:10px 0">
-            <div class="row between"><a href="#/edit/${esc(p.id)}" style="color:inherit"><strong>${esc(p.store || 'Unnamed')}</strong></a><span>${yen(p.taxYen)}</span></div>
-            <div class="small muted">${esc(p.item || '—')} · ${esc(p.date)}${p.consumable ? ' · consumable' : ''}${p.cardLast4 ? ' · card ••••' + esc(p.cardLast4) : ''}</div>
-            <div class="row" style="margin-top:6px"><span class="pill ${statusClass(p.status)}">${esc(p.status)}</span></div>
+            <div class="row between"><a href="#/edit/${esc(p.id)}" style="color:inherit"><strong>${esc(p.store || 'Unnamed')}</strong></a><span class="pill ${statusClass(p.status)}">${esc(p.status)}</span></div>
             <div class="btns three" style="margin-top:8px">
               ${p.status === 'Not registered' ? `<button class="btn" data-st="Registered" data-id="${esc(p.id)}">Registered</button>` : ''}
               ${p.status !== 'Refund pending' ? `<button class="btn" data-st="Refund pending" data-id="${esc(p.id)}">Customs done</button>` : ''}
@@ -809,13 +803,12 @@ function renderAirport() {
       </details>`;
     }).join('') : '<div class="card empty">Nothing pending.</div>'}
 
-    <div class="card">
-      <div class="row between"><h2 style="margin:0">Departure checklist</h2><span class="muted">${done}/${CHECKLIST.length}</span></div>
+    <details class="card">
+      <summary><span style="flex:1">Departure checklist</span><span class="muted">${done}/${CHECKLIST.length}</span></summary>
       ${CHECKLIST.map(([k, text]) => `
         <label class="check ${state.checklist[k] ? 'done' : ''}"><input type="checkbox" data-ck="${k}" ${state.checklist[k] ? 'checked' : ''}><span>${esc(text)}</span></label>`).join('')}
-      <button id="resetCk" class="btn small-btn" style="margin-top:8px">Reset checklist</button>
-    </div>
-    <a class="btn" href="#/more">Export receipts ZIP</a>`;
+      <button type="button" id="resetCk" class="linkbtn">Reset</button>
+    </details>`;
 
   $('#vjw').addEventListener('click', () => openExternal(VJW_URL));
   view.querySelectorAll('[data-link]').forEach((b) => b.addEventListener('click', () => openExternal(b.dataset.link)));
@@ -944,18 +937,18 @@ function renderMore(mode) {
 
     ${standalone ? '' : `<div class="card"><h2>Install on iPhone</h2><p class="small">In Safari, tap <b>Share</b> → <b>Add to Home Screen</b>. Then open it from the home screen. Your data lives in that installed app.</p></div>`}
 
-    <div class="card">
-      <h2>Visit Japan Web</h2>
+    <details class="card">
+      <summary>Visit Japan Web setup</summary>
       <ol class="tips small">
         <li><b>Before the trip:</b> create an account and register your passport.</li>
         <li><b>After you land:</b> create your tax-free shopping QR code. It needs the landing permission sticker that immigration puts in your passport.</li>
         <li><b>At shops:</b> show that QR code live, not as a screenshot, if the shop accepts it. Otherwise show your passport.</li>
         <li><b>At the airport:</b> use <b>Refund Procedure</b> for the customs check (Haneda and Narita), or a kiosk.</li>
       </ol>
-      <button class="btn" id="vjwOpen" style="margin-top:12px">${ICON.external} Open Visit Japan Web</button>
-    </div>
+      <button class="btn small-btn" id="vjwOpen" style="margin-top:12px">${ICON.external} Open Visit Japan Web</button>
+    </details>
 
-    <div class="card">
+    <div class="card" id="ocrCard">
       <h2>Receipt reader</h2>
       <p class="small muted" id="ocrInfo">Reads the total and tax from receipt photos, on this phone only. Nothing is uploaded.</p>
       <button class="btn" id="ocrPrep">${ICON.download} Download for offline use (about 6 MB)</button>
@@ -970,12 +963,11 @@ function renderMore(mode) {
       </div>
     </div>
 
-    <div class="card small muted">
-      <p style="margin-top:0">Version ${APP_VERSION}</p>
-      <h3>About the refund</h3>
+    <details class="card small muted">
+      <summary>About · version ${APP_VERSION}</summary>
       <p>Since 1 November 2026 Japan uses a refund method: you pay the tax at the shop and get it back after customs confirms the goods leave Japan. You have to leave within 90 days of purchase, and buy at least ¥5,000 before tax per store per day.</p>
       <p>Visit Japan Web can do the customs check online at Haneda and Narita. Kiosks are the fallback. This app never sends your data to Visit Japan Web: there is no public API.</p>
-    </div>`;
+    </details>`;
   if (isExport) return bindExport();
 
   bindSettings();
@@ -1040,8 +1032,7 @@ function bindSettings() {
   })();
   const ocrInfo = (ready) => {
     if (!ready) return;
-    $('#ocrInfo').textContent = 'Ready offline. Reads the total and tax from receipt photos, on this phone only. Nothing is uploaded.';
-    $('#ocrPrep').hidden = true;
+    $('#ocrCard').hidden = true;
   };
   db.get('kv', 'ocrReady').then(ocrInfo);
   $('#ocrPrep').addEventListener('click', async (e) => {
