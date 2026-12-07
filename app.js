@@ -19,6 +19,15 @@ const CHECKLIST = [
   ['time', 'Allowed extra time: queues at customs and kiosks can be long.'],
 ];
 
+/* ---------- Icons (inline SVG, inherit text colour) ---------- */
+const svg = (d, extra = '') => `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${d}</svg>`;
+const ICON = {
+  camera: svg('<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>'),
+  image: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>'),
+  download: svg('<path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 19h14"/>'),
+  external: svg('<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>'),
+};
+
 /* ---------- State ---------- */
 const state = {
   purchases: [],
@@ -221,8 +230,8 @@ function renderList() {
           <span class="pill">${esc(p.provider || 'No provider')}</span>
           <span class="pill">Tax ${yen(p.taxYen)}</span>
           ${p.consumable ? '<span class="pill">Consumable</span>' : ''}
-          ${(p.photoCount || 0) ? `<span class="pill">📷 ${p.photoCount}</span>` : '<span class="pill" style="color:#c0262d">No receipt photo</span>'}
-          ${under.has(minKey(p)) ? '<span class="pill" style="color:#b26a00">Under ¥5,000 pre-tax at this store today</span>' : ''}
+          ${(p.photoCount || 0) ? `<span class="pill">${p.photoCount} photo${p.photoCount > 1 ? 's' : ''}</span>` : '<span class="pill pill-bad">No receipt photo</span>'}
+          ${under.has(minKey(p)) ? '<span class="pill pill-warn">Under ¥5,000 pre-tax at this store today</span>' : ''}
         </div>
       </a>`).join('') : `
       <div class="empty">
@@ -266,8 +275,8 @@ async function renderForm(id, params) {
         <h2>Receipt photos</h2>
         <div class="photos" id="photos"></div>
         <div class="btns two">
-          <label class="btn primary">📷 Take photo<input id="cam" type="file" accept="image/*" capture="environment" hidden></label>
-          <label class="btn">🖼 From library<input id="lib" type="file" accept="image/*" multiple hidden></label>
+          <label class="btn primary">${ICON.camera} Take photo<input id="cam" type="file" accept="image/*" capture="environment" hidden></label>
+          <label class="btn">${ICON.image} Library<input id="lib" type="file" accept="image/*" multiple hidden></label>
         </div>
       </div>
 
@@ -295,7 +304,7 @@ async function renderForm(id, params) {
           <datalist id="provlist">${providers().map((v) => `<option value="${esc(v)}">`).join('')}</datalist>
         </label>
         <label class="field"><span>Provider registration link</span><input name="providerUrl" type="url" inputmode="url" value="${esc(p.providerUrl)}" placeholder="https://…"></label>
-        ${p.providerUrl && isHttpUrl(p.providerUrl) ? `<button type="button" class="btn" id="openProv" style="margin-bottom:14px">Open registration link ↗</button>` : ''}
+        ${p.providerUrl && isHttpUrl(p.providerUrl) ? `<button type="button" class="btn" id="openProv" style="margin-bottom:14px">${ICON.external} Open registration link</button>` : ''}
         <label class="field"><span>Status</span>${seg('status', STATUSES.map((s) => [s, s]), p.status)}</label>
         <label class="field"><span>Refund card: last 4 digits only</span><input name="cardLast4" inputmode="numeric" pattern="[0-9]*" value="${esc(p.cardLast4)}" placeholder="1234"></label>
         <label class="field"><span>Notes</span><textarea name="notes" placeholder="Receipt no., which bag it's in, etc.">${esc(p.notes)}</textarea></label>
@@ -441,8 +450,8 @@ function renderScan() {
         <div class="hint">Point at the store's refund QR code</div>
       </div>
       <div class="btns" style="margin-top:12px">
-        <button class="btn primary" id="startCam">📷 Start camera</button>
-        <label class="btn">🖼 Scan from a photo<input id="qrPhoto" type="file" accept="image/*" hidden></label>
+        <button class="btn primary" id="startCam">${ICON.camera} Start camera</button>
+        <label class="btn">${ICON.image} Scan from a photo<input id="qrPhoto" type="file" accept="image/*" hidden></label>
       </div>
     </div>
     <div id="result"></div>
@@ -480,7 +489,7 @@ function renderScan() {
       navigator.vibrate?.(60);
       stop();
       $('#scanner').hidden = true;
-      $('#startCam').textContent = '📷 Scan another';
+      $('#startCam').innerHTML = `${ICON.camera} Scan another`;
       showResult(code.data);
     }
   }
@@ -525,7 +534,7 @@ function renderScan() {
           <label class="field"><span>Refund provider</span><input name="provider" list="provlist2" value="${esc(guessProvider(data))}"><datalist id="provlist2">${providers().map((v) => `<option value="${esc(v)}">`).join('')}</datalist></label>
           <label class="field"><span>Store</span><input name="store" placeholder="Store name"></label>
           <div class="btns">
-            ${url ? '<button type="button" class="btn primary" data-act="open">Save & open link to register ↗</button>' : ''}
+            ${url ? '<button type="button" class="btn primary" data-act="open">${ICON.external} Save & open link to register</button>' : ''}
             <button type="button" class="btn ${url ? '' : 'primary'}" data-act="add">Save & add purchase</button>
             <button type="button" class="btn" data-act="save">Save only</button>
           </div>
@@ -557,10 +566,10 @@ function renderScan() {
         <p class="url muted">${esc(s.url)}</p>
         <p class="small muted" style="margin:0 0 8px">${new Date(s.scannedAt).toLocaleString()} · ${linked} purchase${linked === 1 ? '' : 's'} linked</p>
         <div class="btns two">
-          ${isHttpUrl(s.url) ? `<button class="btn" data-open="${esc(s.id)}">Open ↗</button>` : ''}
+          ${isHttpUrl(s.url) ? `<button class="btn" data-open="${esc(s.id)}">${ICON.external} Open</button>` : ''}
           <a class="btn" href="#/new?scan=${esc(s.id)}">Add purchase</a>
         </div>
-        <button class="btn danger" data-rm="${esc(s.id)}" style="margin-top:8px;min-height:44px">Delete</button>
+        <button class="btn small-btn danger" data-rm="${esc(s.id)}" style="margin-top:8px">Delete</button>
       </div>`;
     }).join('') : '';
     $('#scanList').querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => openExternal(state.scans.find((s) => s.id === b.dataset.open)?.url)));
@@ -602,7 +611,7 @@ function renderAirport() {
     </div>
 
     <div class="btns" style="margin-bottom:12px">
-      <button class="btn primary" id="vjw" ${online ? '' : 'disabled'}>${online ? 'Open Visit Japan Web ↗' : 'Offline: connect to airport Wi-Fi to open Visit Japan Web'}</button>
+      <button class="btn primary" id="vjw" ${online ? '' : 'disabled'}>${online ? ICON.external + ' Open Visit Japan Web' : 'Offline: connect to airport Wi-Fi to open Visit Japan Web'}</button>
     </div>
     <p class="small muted" style="margin-top:-4px">In Visit Japan Web, log in and choose <b>Refund Procedure</b>. It confirms your export with customs; it does not pay the refund itself. Each refund provider pays to the destination you registered with them.</p>
 
@@ -618,26 +627,26 @@ function renderAirport() {
       return `
       <details class="card" open>
         <summary><span style="flex:1">${esc(g)} · ${items.length}</span><span>${yen(sum)}</span></summary>
-        ${link ? `<button class="btn" data-link="${esc(link)}" style="margin:6px 0 10px">Open ${esc(g)} link ↗</button>` : ''}
+        ${link ? `<button class="btn" data-link="${esc(link)}" style="margin:6px 0 10px">${ICON.external} Open ${esc(g)} link</button>` : ''}
         ${items.map((p) => `
           <div style="border-top:1px solid var(--line);padding:10px 0">
             <div class="row between"><a href="#/edit/${esc(p.id)}" style="color:inherit"><strong>${esc(p.store || 'Unnamed')}</strong></a><span>${yen(p.taxYen)}</span></div>
             <div class="small muted">${esc(p.item || '—')} · ${esc(p.date)}${p.consumable ? ' · consumable' : ''}${p.cardLast4 ? ' · card ••••' + esc(p.cardLast4) : ''}</div>
             <div class="row" style="margin-top:6px"><span class="pill ${statusClass(p.status)}">${esc(p.status)}</span></div>
-            <div class="btns two" style="margin-top:8px">
-              ${p.status === 'Not registered' ? `<button class="btn" data-st="Registered" data-id="${esc(p.id)}">Mark registered</button>` : ''}
+            <div class="btns three" style="margin-top:8px">
+              ${p.status === 'Not registered' ? `<button class="btn" data-st="Registered" data-id="${esc(p.id)}">Registered</button>` : ''}
               ${p.status !== 'Refund pending' ? `<button class="btn" data-st="Refund pending" data-id="${esc(p.id)}">Customs done</button>` : ''}
-              <button class="btn" data-st="Refunded" data-id="${esc(p.id)}">Refunded ✓</button>
+              <button class="btn" data-st="Refunded" data-id="${esc(p.id)}">Refunded</button>
             </div>
           </div>`).join('')}
       </details>`;
-    }).join('') : '<div class="card empty">Nothing pending. 🎉</div>'}
+    }).join('') : '<div class="card empty">Nothing pending.</div>'}
 
     <div class="card">
       <div class="row between"><h2 style="margin:0">Departure checklist</h2><span class="muted">${done}/${CHECKLIST.length}</span></div>
       ${CHECKLIST.map(([k, text]) => `
         <label class="check ${state.checklist[k] ? 'done' : ''}"><input type="checkbox" data-ck="${k}" ${state.checklist[k] ? 'checked' : ''}><span>${esc(text)}</span></label>`).join('')}
-      <button class="btn" id="resetCk" style="margin-top:8px;min-height:44px">Reset checklist</button>
+      <button id="resetCk" class="btn small-btn" style="margin-top:8px">Reset checklist</button>
     </div>
     <a class="btn" href="#/more">Export receipts ZIP</a>`;
 
@@ -746,7 +755,7 @@ function renderMore() {
       <h2>Export</h2>
       <p class="small muted">ZIP holds every receipt photo, <code>purchases.csv</code> and a printable <code>summary.html</code>. Share it to Files, AirDrop or email on airport Wi-Fi.</p>
       <div class="btns">
-        <button class="btn primary" id="exZip">⬇︎ Export ZIP (photos + CSV)</button>
+        <button class="btn primary" id="exZip">${ICON.download} Export ZIP (photos + CSV)</button>
         <button class="btn" id="exCsv">CSV only</button>
         <button class="btn" id="exPdf">Print / Save as PDF</button>
       </div>
@@ -757,7 +766,7 @@ function renderMore() {
       <form id="setf">
         <label class="field"><span>Yen per US dollar (enter today's rate)</span><input name="usdRate" inputmode="decimal" value="${esc(s.usdRate)}"></label>
         <label class="field"><span>Passport: last 4 characters only (optional)</span><input name="passportLast4" autocapitalize="characters" value="${esc(s.passportLast4)}" placeholder="e.g. 1234"></label>
-        <div class="grid2">
+        <div>
           <label class="field"><span>Departure airport</span>
             <select name="airport"><option value="HND" ${s.airport === 'HND' ? 'selected' : ''}>Haneda (HND)</option><option value="NRT" ${s.airport === 'NRT' ? 'selected' : ''}>Narita (NRT)</option></select></label>
           <label class="field"><span>Departure date</span><input type="date" name="departure" value="${esc(s.departure)}"></label>
@@ -785,7 +794,8 @@ function renderMore() {
 
   $('#exZip').addEventListener('click', async (e) => {
     if (!state.purchases.length) { toast('No purchases to export'); return; }
-    e.target.disabled = true; e.target.textContent = 'Building ZIP…';
+    const btn = e.currentTarget;
+    btn.disabled = true; btn.textContent = 'Building ZIP…';
     try {
       const { zip, count } = await buildExport();
       await shareOrDownload(zip, `japan-taxfree-${today()}.zip`);
@@ -793,7 +803,7 @@ function renderMore() {
     } catch (err) {
       toast('Export failed: ' + err.message);
     } finally {
-      e.target.disabled = false; e.target.textContent = '⬇︎ Export ZIP (photos + CSV)';
+      btn.disabled = false; btn.innerHTML = `${ICON.download} Export ZIP (photos + CSV)`;
     }
   });
   $('#exCsv').addEventListener('click', async () => {
@@ -864,7 +874,15 @@ async function boot() {
   await load();
   window.addEventListener('hashchange', route);
   await route();
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController) return;
+      if (state.draft) toast('App updated. Reopen it to use the new version.');
+      else location.reload();
+    });
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
   navigator.storage?.persist?.().catch(() => {});
 }
 

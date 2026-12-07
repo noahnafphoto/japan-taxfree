@@ -1,5 +1,5 @@
 // Offline app shell. Bump VERSION whenever any shell file changes.
-const VERSION = 'taxfree-v1';
+const VERSION = 'taxfree-v2';
 const SHELL = [
   './',
   './index.html',
@@ -16,7 +16,12 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache: 'reload' skips the browser's HTTP cache so an update never caches stale files.
+  e.waitUntil(
+    caches.open(VERSION)
+      .then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' }))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (e) => {
