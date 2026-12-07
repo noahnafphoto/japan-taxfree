@@ -3,7 +3,7 @@ import { makeZip } from './zip.js';
 import { readReceipt, prepareReader, releaseReader, MIN_PRETAX } from './ocr.js';
 
 /* ---------- Constants ---------- */
-const APP_VERSION = '6';
+const APP_VERSION = '7';
 const STATUSES = ['Not registered', 'Registered', 'Refund pending', 'Refunded'];
 const VJW_URL = 'https://www.vjw.digital.go.jp/';
 const TRIP = { start: '2026-12-23', end: '2026-12-28' };
@@ -302,6 +302,12 @@ async function renderForm(id, params) {
 
   view.innerHTML = `
     <form id="pform" autocomplete="off" novalidate>
+      ${isNew ? `<div class="card">
+        <h2 class="step"><span class="ghost">${ICON.qr}</span> At the till</h2>
+        <p class="small muted" style="margin-top:0">Show your Visit Japan Web tax-free QR code instead of your passport, if the shop accepts it. Open it live: screenshots aren't accepted.${navigator.onLine ? '' : ' <b>Offline now:</b> show your passport.'}</p>
+        <button type="button" class="btn small-btn" id="tillQr">${ICON.external} Open my tax-free QR code</button>
+      </div>` : ''}
+
       <div class="card">
         <h2 class="step"><span>1</span> Receipt</h2>
         <div class="photos" id="photos"></div>
@@ -314,8 +320,8 @@ async function renderForm(id, params) {
       </div>
 
       <div class="card">
-        <h2 class="step"><span>2</span> Refund QR code</h2>
-        <p class="small muted" style="margin-top:0">Scan the QR code the store gives you for registering the refund.</p>
+        <h2 class="step"><span>2</span> Refund registration QR</h2>
+        <p class="small muted" style="margin-top:0">The shop gives you this QR code, often printed on the receipt. It links to the refund company's page, where you register the card your refund is paid to. If it's on the receipt photo, the app finds it for you.</p>
         <button type="button" class="btn primary" id="qrScan">${ICON.qr} Scan QR code</button>
         <div id="qrDone"></div>
         <label class="field" style="margin-top:14px"><span>Refund provider</span>
@@ -394,7 +400,19 @@ async function renderForm(id, params) {
     await syncPhotoCount();
     drawPhotos();
     // Every new receipt photo is read, and its numbers replace what's in the form.
-    if (lastBlob) runOcr(lastBlob);
+    if (lastBlob) {
+      runOcr(lastBlob);
+      // Many receipts carry the refund registration QR code: pick it up from the same photo.
+      qrFromBlob(lastBlob).then((data) => {
+        if (!data || !isHttpUrl(data) || !document.body.contains(form)) return;
+        f('providerUrl').value = data;
+        const guess = guessProvider(data);
+        if (guess) f('provider').value = guess;
+        drawQr();
+        haptic();
+        toast('Refund QR code found on the receipt');
+      });
+    }
   }
 
   /* Receipt reading (on device) */
@@ -510,6 +528,11 @@ async function renderForm(id, params) {
   f('provider').addEventListener('input', drawQr);
   drawQr();
 
+  $('#tillQr')?.addEventListener('click', () => {
+    if (!navigator.onLine) { toast('Needs internet. Show your passport instead.'); return; }
+    openExternal(VJW_URL);
+  });
+
   // Tax auto-fill
   function numVal(n) { return Number(String(f(n).value).replace(/\D/g, '')) || 0; }
   const rateVal = () => form.querySelector('input[name=taxRate]:checked')?.value || '10';
@@ -617,13 +640,30 @@ async function renderForm(id, params) {
 /* ---------- QR scanner (full-screen sheet over the purchase form) ---------- */
 const qrCanvas = document.createElement('canvas');
 const qrCtx = qrCanvas.getContext('2d', { willReadFrequently: true });
-function decodeQr(source, w, h) {
-  const scale = Math.min(1, 1000 / Math.max(w, h));
+function decodeQr(source, w, h, max = 1000) {
+  const scale = Math.min(1, max / Math.max(w, h));
   qrCanvas.width = Math.round(w * scale);
   qrCanvas.height = Math.round(h * scale);
   qrCtx.drawImage(source, 0, 0, qrCanvas.width, qrCanvas.height);
   const img = qrCtx.getImageData(0, 0, qrCanvas.width, qrCanvas.height);
   return window.jsQR ? window.jsQR(img.data, img.width, img.height, { inversionAttempts: 'attemptBoth' }) : null;
+}
+
+// Look for a QR code anywhere in a photo (e.g. printed at the bottom of a receipt).
+async function qrFromBlob(blob) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    for (const max of [2000, 1200]) {
+      const code = decodeQr(img, img.naturalWidth, img.naturalHeight, max);
+      if (code?.data) return code.data;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 let closeScanner = null;
@@ -905,6 +945,17 @@ function renderMore(mode) {
     ${standalone ? '' : `<div class="card"><h2>Install on iPhone</h2><p class="small">In Safari, tap <b>Share</b> → <b>Add to Home Screen</b>. Then open it from the home screen. Your data lives in that installed app.</p></div>`}
 
     <div class="card">
+      <h2>Visit Japan Web</h2>
+      <ol class="tips small">
+        <li><b>Before the trip:</b> create an account and register your passport.</li>
+        <li><b>After you land:</b> create your tax-free shopping QR code. It needs the landing permission sticker that immigration puts in your passport.</li>
+        <li><b>At shops:</b> show that QR code live, not as a screenshot, if the shop accepts it. Otherwise show your passport.</li>
+        <li><b>At the airport:</b> use <b>Refund Procedure</b> for the customs check (Haneda and Narita), or a kiosk.</li>
+      </ol>
+      <button class="btn" id="vjwOpen" style="margin-top:12px">${ICON.external} Open Visit Japan Web</button>
+    </div>
+
+    <div class="card">
       <h2>Receipt reader</h2>
       <p class="small muted" id="ocrInfo">Reads the total and tax from receipt photos, on this phone only. Nothing is uploaded.</p>
       <button class="btn" id="ocrPrep">${ICON.download} Download for offline use (about 6 MB)</button>
@@ -959,6 +1010,7 @@ function bindExport() {
 }
 
 function bindSettings() {
+  $('#vjwOpen').addEventListener('click', () => openExternal(VJW_URL));
   $('#setf').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fm = e.target.elements;

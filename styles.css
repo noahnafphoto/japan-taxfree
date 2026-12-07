@@ -241,3 +241,7 @@ details summary { cursor: pointer; min-height: 44px; display: flex; align-items:
 .sheet-top { display: flex; align-items: center; min-height: 44px; margin-bottom: 10px; font-size: 18px; }
 .sheet .btn { background: #26262a; border-color: #3a3a40; color: #fff; }
 .btn.loading { opacity: .6; pointer-events: none; }
+.step > span.ghost { background: var(--line); color: var(--ink); }
+.step > span.ghost .i { width: 16px; height: 16px; }
+.tips { margin: 0; padding-left: 20px; }
+.tips li + li { margin-top: 6px; }
