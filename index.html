@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Japan Tax-Free Tracker</title>
+  <meta name="theme-color" content="#b5292e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Tax-Free">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1 id="title">Purchases</h1>
+    <span id="net" class="net" aria-live="polite"></span>
+  </header>
+
+  <main id="view" tabindex="-1"></main>
+
+  <nav class="tabbar" aria-label="Main">
+    <a href="#/list" data-tab="list"><span class="ico" aria-hidden="true">🧾</span>Purchases</a>
+    <a href="#/scan" data-tab="scan"><span class="ico" aria-hidden="true">▦</span>Scan QR</a>
+    <a href="#/new" data-tab="new" class="add"><span class="ico" aria-hidden="true">＋</span>Add</a>
+    <a href="#/airport" data-tab="airport"><span class="ico" aria-hidden="true">✈︎</span>Airport</a>
+    <a href="#/more" data-tab="more"><span class="ico" aria-hidden="true">⋯</span>Export</a>
+  </nav>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="vendor/jsQR.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
