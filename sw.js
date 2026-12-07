@@ -1,5 +1,5 @@
 // Offline app shell. Bump VERSION whenever any shell file changes.
-const VERSION = 'taxfree-v3';
+const VERSION = 'taxfree-v4';
 // Receipt reader files (~6 MB) are cached on first use, in their own cache that survives app updates.
 const OCR_CACHE = 'taxfree-ocr-v1';
 const SHELL = [

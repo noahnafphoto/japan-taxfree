@@ -3,6 +3,7 @@ import { makeZip } from './zip.js';
 import { readReceipt, prepareReader, releaseReader, MIN_PRETAX } from './ocr.js';
 
 /* ---------- Constants ---------- */
+const APP_VERSION = '4';
 const STATUSES = ['Not registered', 'Registered', 'Refund pending', 'Refunded'];
 const VJW_URL = 'https://www.vjw.digital.go.jp/';
 const TRIP = { start: '2026-12-23', end: '2026-12-28' };
@@ -86,6 +87,29 @@ function scrubSensitive(text) {
     .replace(/\b(?:\d[ -]?){8,19}\b/g, (m) => { changed = true; return '••••' + last4(m); })
     .replace(/\b[A-Z]{1,2}\d{7,8}\b/gi, (m) => { changed = true; return '••••' + m.slice(-4); });
   return { text: out, changed };
+}
+
+// Haptic tap. Safari on iPhone has no vibration API, but iOS 18+ plays a light system haptic
+// when a switch control toggles, and it follows the phone's System Haptics setting.
+// Other phones use navigator.vibrate. Silently does nothing where neither is supported.
+let hapticEl;
+function haptic() {
+  try {
+    if (navigator.vibrate) { navigator.vibrate(40); return; }
+    if (!hapticEl) {
+      hapticEl = document.createElement('label');
+      hapticEl.setAttribute('aria-hidden', 'true');
+      hapticEl.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.setAttribute('switch', '');
+      input.tabIndex = -1;
+      input.style.cssText = 'width:1px;height:1px;min-height:0;margin:0;padding:0;';
+      hapticEl.appendChild(input);
+      document.body.appendChild(hapticEl);
+    }
+    hapticEl.click();
+  } catch { /* no haptics available */ }
 }
 
 function isHttpUrl(s) {
@@ -382,14 +406,32 @@ async function renderForm(id, params) {
     }
     if (!blob) return;
     ocrState = 'busy';
-    ocrBox.innerHTML = `<div class="ocr-status"><span class="spinner" aria-hidden="true"></span><span id="ocrMsg">Reading receipt…</span></div>`;
+    ocrBox.innerHTML = `
+      <div class="ocr-status" role="progressbar" aria-label="Reading receipt" aria-valuemin="0" aria-valuemax="100">
+        <div class="row between"><span id="ocrMsg">Reading receipt…</span><span id="ocrPct" class="muted"></span></div>
+        <div class="bar"><div class="fill busy" id="ocrFill"></div></div>
+      </div>`;
+    // One bar across all steps. If the reader is already loaded, reading fills the whole bar.
+    let loading = false;
+    const setProgress = (pct, msg) => {
+      const fill = $('#ocrFill');
+      if (!fill) return;
+      fill.classList.remove('busy');
+      fill.style.width = Math.max(3, Math.min(100, pct)) + '%';
+      $('#ocrPct').textContent = Math.round(pct) + '%';
+      $('.ocr-status')?.setAttribute('aria-valuenow', Math.round(pct));
+      if (msg) $('#ocrMsg').textContent = msg;
+    };
     try {
       const r = await readReceipt(blob, (m) => {
-        const el = $('#ocrMsg');
-        if (!el) return;
-        if (m.status === 'recognizing text') el.textContent = `Reading receipt… ${Math.round((m.progress || 0) * 100)}%`;
-        else if (/load|initializ/.test(m.status)) el.textContent = 'Starting receipt reader…';
+        const pr = m.progress || 0;
+        if (m.status === 'loading tesseract core') { loading = true; setProgress(pr * 25, 'Starting receipt reader…'); }
+        else if (m.status === 'loading language traineddata') { loading = true; setProgress(25 + pr * 25, 'Loading Japanese text model…'); }
+        else if (/initializ/.test(m.status)) setProgress(loading ? 52 : 3, 'Starting receipt reader…');
+        else if (m.status === 'recognizing text') setProgress(loading ? 55 + pr * 45 : 3 + pr * 97, 'Reading receipt…');
       });
+      setProgress(100, 'Done');
+      if (r.found) haptic();
       db.put('kv', true, 'ocrReady');
       if (!document.body.contains(ocrBox)) return;
       showOcr(r);
@@ -602,11 +644,22 @@ function renderScan() {
     last = t;
     const code = decode(video, video.videoWidth, video.videoHeight);
     if (code && code.data) {
-      navigator.vibrate?.(60);
-      stop();
-      $('#scanner').hidden = true;
-      $('#startCam').innerHTML = `${ICON.camera} Scan another`;
-      showResult(code.data);
+      // Freeze the picture, turn the frame green and tap, then show the result.
+      stopped = true;
+      cancelAnimationFrame(raf);
+      video.pause();
+      $('#scanner .frame').classList.add('found');
+      $('#scanner .hint').textContent = '✓ QR code found';
+      haptic();
+      setTimeout(() => {
+        stop();
+        if (!document.body.contains(video)) return; // user left the screen
+        $('#scanner').hidden = true;
+        $('#scanner .frame').classList.remove('found');
+        $('#scanner .hint').textContent = "Point at the store's refund QR code";
+        $('#startCam').innerHTML = `${ICON.camera} Scan another`;
+        showResult(code.data);
+      }, 700);
     }
   }
 
@@ -634,7 +687,7 @@ function renderScan() {
     img.onload = () => {
       const code = decode(img, img.naturalWidth, img.naturalHeight);
       URL.revokeObjectURL(url);
-      if (code?.data) showResult(code.data); else toast('No QR code found in that photo');
+      if (code?.data) { haptic(); showResult(code.data); } else toast('No QR code found in that photo');
     };
     img.src = url;
   });
@@ -909,6 +962,7 @@ function renderMore() {
     </div>
 
     <div class="card small muted">
+      <p style="margin-top:0">Version ${APP_VERSION}</p>
       <h3>About the refund</h3>
       <p>Since 1 November 2026 Japan uses a refund method: you pay the tax at the shop and get it back after customs confirms the goods leave Japan. You have to leave within 90 days of purchase, and buy at least ¥5,000 before tax per store per day.</p>
       <p>Visit Japan Web can do the customs check online at Haneda and Narita. Kiosks are the fallback. This app never sends your data to Visit Japan Web: there is no public API.</p>
@@ -1022,7 +1076,13 @@ async function boot() {
       if (state.draft) toast('App updated. Reopen it to use the new version.');
       else location.reload();
     });
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+      // iOS keeps home-screen apps alive in the background, so also look for updates
+      // each time the app comes back to the foreground, not only on a full restart.
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && navigator.onLine) reg.update().catch(() => {});
+      });
+    }).catch(() => {});
   }
   navigator.storage?.persist?.().catch(() => {});
   // Fetch the receipt reader once in the background so it works offline in Japan.
